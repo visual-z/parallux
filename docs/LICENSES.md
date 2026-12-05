@@ -8,6 +8,7 @@
 | sing-box fork `visual-z/sing-box` 分支 `parallux/v1.14.4` | GPLv3 | `go.mod` replace | 上游加一个注册钩子提交（决策 10） |
 | `SagerNet/sing-box-for-apple` | GPLv3（附加条款：衍生品不得使用其名称或暗示关联） | `apple/Config/Base.xcconfig` 的版本化 Mach 服务名 | 借鉴做法 |
 | SFM 768b3de `Library/Network/CommandXPC.swift` | GPLv3（同上） | `apple/ParalluxKit/Sources/ParalluxKit/Tunnel/TunnelXPC.swift`、`apple/PacketTunnel/CommandXPCService.swift` | 改写：接口配置与 fd 传递；拨号加了超时上限 |
+| Go 团队 [x/telemetry crashmonitor](https://go.googlesource.com/telemetry/+/master/internal/crashmonitor/monitor.go) | BSD-3-Clause | `tools/crashframes` | 只借鉴从首个运行中 goroutine 提取物理 PC 的隐私原则；独立实现有界流式解析，未复制代码或引入依赖 |
 | SFM 768b3de `Library/Network/ExtensionProvider.swift` | GPLv3（同上） | `apple/PacketTunnel/PacketTunnelProvider.swift` | 改写：启动顺序与参数持久化 |
 | SFM 768b3de `Library/Network/ExtensionPlatformInterface.swift` | GPLv3（同上） | `apple/PacketTunnel/ExtensionPlatform.swift` | 改写：openTun 路由换算、默认网口监视，按 libbox 1.14.4 的协议裁剪 |
 | SFM 768b3de `Library/Network/SystemExtension.swift`、`ExtensionProfile.swift` | GPLv3（同上） | `apple/Parallux/Tunnel/SystemExtensionInstaller.swift`、`TunnelController.swift` | 改写：回调转 async，不阻塞主线程 |

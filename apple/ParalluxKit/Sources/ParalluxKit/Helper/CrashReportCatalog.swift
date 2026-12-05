@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// The crash reports libbox archives in `<working>/crash_reports`
@@ -36,32 +37,74 @@ public enum CrashReportCatalog {
         case notFound
     }
 
-    /// Newest first, at most `limit`.
-    public static func list(in directory: URL, limit: Int = maxListed) -> [Entry] {
-        guard limit > 0, let urls = try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
-        let entries: [Entry] = urls.compactMap { url in
-            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
-                  values.isRegularFile == true else { return nil }
-            return Entry(name: url.lastPathComponent, size: Int64(values.fileSize ?? 0),
-                         modified: values.contentModificationDate ?? .distantPast)
-        }
-        return Array(entries.sorted { $0.modified != $1.modified ? $0.modified > $1.modified : $0.name < $1.name }.prefix(limit))
+    private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+    private static let fileFlags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+
+    private static func valid(_ name: String) -> Bool {
+        !name.isEmpty && !name.hasPrefix(".") && !name.contains("/") && !name.contains("\0")
     }
 
-    /// `name` must be a single file name inside `directory`.
-    public static func read(_ name: String, in directory: URL, limit: Int = maxReadBytes) throws -> Report {
-        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else {
-            throw Failure.invalidName
+    /// The caller supplies one opaque report name, never a path. Pin the
+    /// directory and leaf by fd so a rename cannot redirect a privileged read.
+    /// A libbox archive also contains metadata and possibly a configuration:
+    /// the *only* file we read from it is the regular file go.log.
+    private static func withLog<T>(_ name: String, in root: Int32, _ body: (Int32, stat) throws -> T) rethrows -> T? {
+        var info = stat()
+        guard valid(name), fstatat(root, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
+        let fd: Int32
+        switch info.st_mode & S_IFMT {
+        case S_IFDIR:
+            let archive = openat(root, name, directoryFlags)
+            guard archive >= 0 else { return nil }
+            defer { close(archive) }
+            fd = openat(archive, "go.log", fileFlags)
+        case S_IFREG where name.hasSuffix(".log"):
+            fd = openat(root, name, fileFlags)
+        default:
+            return nil
         }
-        let url = directory.appendingPathComponent(name)
-        guard let handle = try? FileHandle(forReadingFrom: url) else { throw Failure.notFound }
-        defer { try? handle.close() }
-        // Read one byte past the cap to learn whether the file is longer.
-        let data = (try? handle.read(upToCount: limit + 1)) ?? Data()
-        let truncated = data.count > limit
-        return Report(name: name, text: String(decoding: data.prefix(limit), as: UTF8.self), truncated: truncated)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return try body(fd, info)
+    }
+
+    /// Newest log first. Retain at most the list limit even on a long-used Mac.
+    public static func list(in directory: URL, limit: Int = maxListed) -> [Entry] {
+        let cap = min(maxListed, limit)
+        guard cap > 0 else { return [] }
+        let root = open(directory.path, directoryFlags)
+        guard root >= 0 else { return [] }
+        defer { close(root) }
+        guard let names = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [],
+                                                        options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]) else { return [] }
+        var entries: [Entry] = []
+        for case let url as URL in names {
+            let name = url.lastPathComponent
+            guard let entry = withLog(name, in: root, { _, info in
+                let time = info.st_mtimespec
+                return Entry(name: name, size: info.st_size,
+                             modified: Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9))
+            }) else { continue }
+            let index = entries.firstIndex { entry.modified != $0.modified ? entry.modified > $0.modified : name < $0.name } ?? entries.count
+            guard index < cap else { continue }
+            if entries.count == cap { entries.removeLast() }
+            entries.insert(entry, at: index)
+        }
+        return entries
+    }
+
+    public static func read(_ name: String, in directory: URL, limit: Int = maxReadBytes) throws -> Report {
+        guard valid(name) else { throw Failure.invalidName }
+        let root = open(directory.path, directoryFlags)
+        guard root >= 0 else { throw Failure.notFound }
+        defer { close(root) }
+        let cap = max(0, min(limit, maxReadBytes))
+        guard let report = try withLog(name, in: root, { fd, _ in
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+            let bytes = try file.read(upToCount: cap + 1) ?? Data()
+            return Report(name: name, text: String(decoding: bytes.prefix(cap), as: UTF8.self), truncated: bytes.count > cap)
+        }) else { throw Failure.notFound }
+        return report
     }
 }

@@ -104,3 +104,11 @@ log stream --predicate 'subsystem BEGINSWITH "io.github.visual-z.parallux"'
 | 7.3 | 隧道连着，`log stream --predicate 'process == "Parallux" AND eventMessage CONTAINS "parallux.tunnel"'` 看 30 秒 | `activating connection` 不随轮询出现；扩展不可达期间也不是每半秒一次 | `fix-tunnel-xpc-connection-churn` D5 |
 | 7.4 | 已连接时打开路由页，选中一个有子代理组的出口，拔掉网线 | App 不崩溃，选择器照常显示 | `fix-node-picker-subgroups` D4 |
 | 7.5 | 触发一次线路掉线/恢复的通知 | 横幅左侧是 Parallux 图标，不是空白 | `chore-notification-app-icon` D4 |
+
+## 主 App 的 Go abort 怎么取证
+
+先看 `~/Library/Logs/DiagnosticReports/Parallux-*.ips`。如果只有 `raise` / Go runtime trampoline，不足以判定 panic 原因。扩展的 `Working/crash_reports` 属于另一个进程，不是主 App 的 Go 栈。
+
+如果需要等下一次复现，可在方便时**正常退出 App**，从工作仓库运行 `scripts/trace-app-crash.sh`，保持终端开着。它启动 `/Applications` 里现有的版本（不安装、不改隧道设置），只在这次运行设置 `GOTRACEBACK=system`。标准错误不落盘，不上传；终端至多输出 100 个物理帧地址。没有地址表示没捕到符合条件的 Go 栈，不表示没崩溃。
+
+发生崩溃时，保留这些地址和**同一次** `.ips`。先用 `dwarfdump --uuid` 比对报告中 Parallux 的镜像 UUID，再用 `atos -arch <报告架构> -o <dSYM 内的 DWARF/Parallux> -l <报告中 Parallux 的加载基址> <帧地址…>`。不同次启动的加载基址不可混用。不要公开配置快照或原始 stderr。

@@ -1,6 +1,6 @@
 ---
 type: fix
-status: doing
+status: awaiting-author
 weight: full
 created: 2026-12-05
 baseline: aec4046
@@ -53,8 +53,14 @@ keel gate --record docs/tasks/fix-go-crash-evidence.md
 
 ## 证据
 
-基线：Go 631、Swift 219。
+RED(swift): b2be141 anArchivedGoLogListsAndReadsLikeALegacyReport  # D1
+RED: b2be141 -run ^TestTrace ./tools/crashframes  # D2
+
+基线：Go 631、Swift 219。隔离子进程实测：正常退出得到 0 个地址，未捕获 panic（退出 2）得到 4 个地址，均为十六进制 PC，无其他输出。已在运行的 App 使诊断启动前置检查返回 2，不走启动路径。`shellcheck scripts/trace-app-crash.sh` 与 `bash -n scripts/trace-app-crash.sh` 均退出 0。
+GATE: b2be14143342+dirty ok tree:c8da0108e3e8 build=0 vet=0 test=0[633p/0f] fmt=0 swift-test=0[220p/0f] apple-build=0 server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-05)
 
 ## 交接
 
-- 已确认报告格式与取证限制。
+- 做了什么：支持真实归档与旧平铺日志；不跟随链接、不打开配置快照，列表和读取都有上限。现有安装可选用只输出物理 PC 的诊断脚本。
+- 卡在哪：11-30 的主进程 abort 没有原始 Go 栈，不认定触发点；这次未进入 root 私有归档或重启用户 App。
+- 下一步：按 D3 做签名版验收；需排查复发时，见 `docs/MANUAL-TEST.md` 的取证步骤。
