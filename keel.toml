@@ -30,11 +30,12 @@ name = "swift-test"
 cmd = ["scripts/swift-test.sh", "{junit}"]
 runner = "junit"
 
-# Builds Libbox.xcframework when the Go sources changed, then compiles the app
-# and the system extension unsigned. Proves the Swift side links the core.
+# Build the app and extension, then exercise that same unsigned binary's Swift/Go
+# boundary in a disposable process. The app and tunnel are never installed.
 [[gate.step]]
 name = "apple-build"
-cmd = ["scripts/build-apple.sh"]
+cmd = ["scripts/test-app-session.sh"]
+runner = "go-json"
 timeout_s = 1800
 
 # The aggregation server for Linux VPSes (PLAN decision 18), plus its
@@ -114,6 +115,10 @@ timeout_s = 1800
 [red.profile.swift]
 runner = "junit"
 command = ["scripts/swift-test.sh", "{junit}", "{filter}"]
+
+[red.profile.session]
+runner = "go-json"
+command = ["scripts/test-app-session.sh", "{args}"]
 
 [tests]
 paths = ["**/*_test.go", "apple/ParalluxKit/Tests/**/*.swift"]
