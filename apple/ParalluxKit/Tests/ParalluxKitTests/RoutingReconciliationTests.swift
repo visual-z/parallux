@@ -137,6 +137,10 @@ private let reconciliationTags: Set<String> = ["proxy", "流媒体", "direct", "
         #expect(migrated.identity == moved.rules[4].identity)
         #expect(migrated.occurrence == 0)
         #expect(migrated.name == "YouTube")
+        let again = RouteOverrides.reconcile(reconciled.overrides, with: moved, outboundTags: reconciliationTags)
+        #expect(again.overrides == reconciled.overrides, "normalized data reconciles to itself")
+        #expect(again.dropped.isEmpty)
+        #expect(again.clearedTargets.isEmpty)
 
         let result = RouteOverrides.apply(RouteOverrides(items: [legacy]), to: new)
         #expect(result.applied == [4])

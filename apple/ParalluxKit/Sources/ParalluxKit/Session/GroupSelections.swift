@@ -4,6 +4,12 @@ import Foundation
 /// pick is (group tag, member tag), never an index into a node list. A core
 /// reload rebuilds sing-box's selectors from the profile's default, so the app
 /// records picks and replays them once the new group snapshot arrives.
+///
+/// The snapshot must be complete: sing-box sends every group in one command
+/// client callback. A group or member that is not in it is gone, not
+/// "still loading", and its pick is forgotten. A new member with the same tag
+/// is the same choice, which is also how Surge, mihomo and sing-box's own
+/// selector cache treat it.
 public enum GroupSelections {
     /// One remembered pick: a member of a group.
     public struct Selection: Codable, Equatable, Sendable {
@@ -30,9 +36,24 @@ public enum GroupSelections {
         }
     }
 
-    /// Reconciled against one complete group snapshot.
+    /// Reconciled against one complete group snapshot. The first group with a
+    /// tag wins if a malformed snapshot repeats it.
     public static func plan(_ remembered: [String: String], groups: [OutboundGroupModel]) -> Plan {
-        let kept = remembered.sorted { $0.key < $1.key }.map { Selection(group: $0.key, node: $0.value) }
-        return Plan(kept: kept, activations: [], dropped: [])
+        var byTag: [String: OutboundGroupModel] = [:]
+        for group in groups where byTag[group.tag] == nil { byTag[group.tag] = group }
+        var kept: [Selection] = []
+        var activations: [Selection] = []
+        var dropped: [Selection] = []
+        for (groupTag, nodeTag) in remembered.sorted(by: { $0.key < $1.key }) {
+            let selection = Selection(group: groupTag, node: nodeTag)
+            guard let group = byTag[groupTag], group.selectable,
+                  group.items.contains(where: { $0.tag == nodeTag }) else {
+                dropped.append(selection)
+                continue
+            }
+            kept.append(selection)
+            if group.selected != nodeTag { activations.append(selection) }
+        }
+        return Plan(kept: kept, activations: activations, dropped: dropped)
     }
 }

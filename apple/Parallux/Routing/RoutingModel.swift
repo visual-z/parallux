@@ -25,6 +25,44 @@ final class RouteOverrideStore {
     }
 }
 
+/// Node picks in selectable groups, one map per profile, in UserDefaults.
+/// A core reload rebuilds sing-box's selectors, so the app replays these after
+/// the new group snapshot arrives (fix-profile-refresh-routing).
+@MainActor @Observable
+final class GroupSelectionStore {
+    private(set) var byProfile: [UUID: [String: String]] = [:]
+    @ObservationIgnored private let key = "parallux.group-selections"
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: key),
+           let stored = try? JSONDecoder().decode([UUID: [String: String]].self, from: data) {
+            byProfile = stored
+        }
+    }
+
+    func selections(for profile: UUID?) -> [String: String] {
+        profile.flatMap { byProfile[$0] } ?? [:]
+    }
+
+    func remember(group: String, node: String, for profile: UUID) {
+        guard byProfile[profile]?[group] != node else { return }
+        byProfile[profile, default: [:]][group] = node
+        save()
+    }
+
+    /// Replaces the profile's picks with the ones that survived the snapshot.
+    func apply(_ plan: GroupSelections.Plan, for profile: UUID) {
+        var picks: [String: String] = [:]
+        for selection in plan.kept { picks[selection.group] = selection.node }
+        byProfile[profile] = picks.isEmpty ? nil : picks
+        save()
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(byProfile) { UserDefaults.standard.set(data, forKey: key) }
+    }
+}
+
 /// Everything the routing page shows, derived from the selected profile, the
 /// core's groups and the live connections.
 @MainActor @Observable
@@ -43,6 +81,8 @@ final class RoutingModel {
 
     private(set) var profile = RouteProfile(rules: [], final: nil)
     private(set) var profileError: String?
+    /// What the latest reconciliation had to drop, for the page's notice.
+    private(set) var overridesNotice: String?
     @ObservationIgnored private(set) var profileContent: String? {
         // Parsed here, once per load, not every time a view asks.
         didSet { parsedTags = Self.outboundTags(in: profileContent); effective = nil }
@@ -56,21 +96,35 @@ final class RoutingModel {
         if UserDefaults.standard.bool(forKey: "ParalluxPreview") {
             profileContent = CoreSession.previewProfile
             profile = RouteProfile.parse(CoreSession.previewProfile)
+            overridesNotice = nil
             return
         }
         #endif
         guard let selected = app.profiles.store.selected else {
             profile = RouteProfile.parse(SampleProfile.content)
             profileContent = SampleProfile.content
+            overridesNotice = nil
             return
         }
         do {
             let content = try await app.profiles.content(of: selected)
             profileContent = content
             profile = RouteProfile.parse(content)
+            let reconciled = app.reconcileRouteOverrides(content: content, profileID: selected.id)
+            overridesNotice = Self.notice(dropped: reconciled.dropped.count, cleared: reconciled.clearedTargets.count)
             profileError = nil
         } catch {
             profileError = error.localizedDescription
+        }
+    }
+
+    private static func notice(dropped: Int, cleared: Int) -> String? {
+        switch (dropped, cleared) {
+        case (0, 0): nil
+        case let (dropped, 0): "配置已更新：\(dropped) 条覆写已找不到对应规则，已移除"
+        case let (0, cleared): "配置已更新：\(cleared) 条覆写的目标出口已不存在，已恢复默认出口"
+        case let (dropped, cleared):
+            "配置已更新：\(dropped) 条覆写已找不到对应规则，\(cleared) 条的目标出口已不存在，已恢复默认出口"
         }
     }
 

@@ -14,7 +14,7 @@ struct PanelView: View {
             PanelHome(app: app, openMainWindow: openMainWindow, openSettings: openSettings)
                 .navigationDestination(for: PanelRoute.self) { route in
                     switch route {
-                    case .nodes: PanelNodesView(session: app.session)
+                    case .nodes: PanelNodesView(session: app.session, select: { app.selectNode(group: $0, outbound: $1) })
                     }
                 }
         }
@@ -208,6 +208,7 @@ private struct PanelHome: View {
 /// is PanelNodeListView (design v0.2); this only binds it to the session.
 private struct PanelNodesView: View {
     let session: CoreSession
+    let select: (String, String) -> Void
     @State private var search = ""
     /// Groups the user opened or folded, against their default (PanelNodeList).
     @State private var toggled: Set<String> = []
@@ -223,7 +224,7 @@ private struct PanelNodesView: View {
             // One button for everything on the page (design), not one per group.
             testAll: { session.urlTest(groups: sections.map(\.tag)) },
             toggle: { toggled.formSymmetricDifference([$0]) },
-            select: { group, node in session.select(group: group, outbound: node) }
+            select: select
         )
         .navigationBarBackButtonHidden(true)
     }

@@ -18,6 +18,7 @@ final class AppModel {
     let relays = RelayLinksModel()
     let remote = RemoteControlModel()
     let routeOverrides = RouteOverrideStore()
+    let groupSelections = GroupSelectionStore()
     /// A target the connections inspector asked 路由 › 试一下 to explain; consumed by RoutingView.
     var pendingExplainTarget: String?
     /// A sidebar page the panel asked the main window to show; consumed by MainWindow.
@@ -52,6 +53,13 @@ final class AppModel {
     @ObservationIgnored private var runningContent: String?
     /// The running content is diagnostics' probe profile (never made direct).
     @ObservationIgnored private var runningProbe = false
+    @ObservationIgnored private var selectionRestore: Task<Void, Never>?
+    /// Why 30 s: sing-box starts by downloading remote rule-sets, and a
+    /// subscription can bring hundreds of groups; Clash Verge Rev waits the
+    /// same 30 s for provider-backed groups to settle. Assumed value; measure
+    /// the "core … started" log line against the first group snapshot if this
+    /// ever fires.
+    static let selectionRestoreLimit: Duration = .seconds(30)
 
     var session: CoreSession { tunnel.session }
 
@@ -72,6 +80,7 @@ final class AppModel {
             await upgradeStaleExtension()
         }
         observeTunnel()
+        observeProfileContent()
         observeLinkHealth()
         observeLinkSet(previous: links.links)
         linkStats.relayCarriers = { [weak self] in self?.relayCarrierTags ?? [:] }
@@ -121,7 +130,92 @@ final class AppModel {
             Task { @MainActor in
                 guard let self else { return }
                 if self.tunnel.isConnected { self.linkStats.start() } else { self.linkStats.stop() }
+                // A restore can never finish once the tunnel is gone; do not
+                // leave it waiting for a group snapshot that will not come.
+                if self.tunnel.vpnStatus == .disconnected || self.tunnel.vpnStatus == .invalid {
+                    self.selectionRestore?.cancel()
+                }
                 self.observeTunnel()
+            }
+        }
+    }
+
+    /// A subscription refresh or an edit changed a profile's content. The
+    /// routing page keys its own load on `ProfileService.loadKey`; this brings
+    /// the running tunnel to the same version (fix-profile-refresh-routing).
+    private func observeProfileContent() {
+        withObservationTracking {
+            _ = profiles.revisions
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                await self.profileContentChanged()
+                self.observeProfileContent()
+            }
+        }
+    }
+
+    private func profileContentChanged() async {
+        guard let selected = profiles.store.selected else { return }
+        let content: String
+        do { content = try await profiles.content(of: selected) } catch { return }
+        // Align saved overrides with the new rules even while disconnected:
+        // the next connect must not rewrite a rule that no longer exists.
+        reconcileRouteOverrides(content: content, profileID: selected.id)
+        guard tunnel.isConnected, !runningProbe, content != runningContent else { return }
+        let composed: String
+        do { composed = try compose(content) } catch {
+            lastError = "配置已更新，但不是有效的 JSON，无法热重载"
+            return
+        }
+        runningContent = content
+        let baseline = session.groupsSerial
+        do {
+            try await tunnel.reload(settings.value.startOptions(content: composed))
+            lastError = nil
+            restoreGroupSelections(after: baseline)
+        } catch {
+            lastError = "配置已更新，但内核未能热重载：\(error.localizedDescription)"
+        }
+    }
+
+    /// Resolves saved 「改走」 against one version of a profile and saves what
+    /// survived. Returns what was dropped so the page can say so.
+    @discardableResult
+    func reconcileRouteOverrides(content: String, profileID: UUID) -> RouteOverrides.Reconciliation {
+        let current = routeOverrides.overrides(for: profileID)
+        let result = RouteOverrides.reconcile(current, with: RouteProfile.parse(content),
+                                              outboundTags: RouteOverrides.outboundTags(in: content))
+        if result.overrides != current { routeOverrides.set(result.overrides, for: profileID) }
+        return result
+    }
+
+    /// A pick in a selectable group: shown at once, remembered for the next
+    /// core reload (which rebuilds every selector from the profile default).
+    func selectNode(group: String, outbound: String) {
+        session.select(group: group, outbound: outbound)
+        if let id = profiles.store.selectedID { groupSelections.remember(group: group, node: outbound, for: id) }
+    }
+
+    /// Replays remembered picks once a group snapshot from a base subscription
+    /// newer than `serial` arrives. The snapshot is sing-box's complete group
+    /// list in one callback; anything missing from it is gone.
+    private func restoreGroupSelections(after serial: Int) {
+        selectionRestore?.cancel()
+        guard let profileID = profiles.store.selectedID else { return }
+        selectionRestore = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let deadline = ContinuousClock.now + Self.selectionRestoreLimit
+            while self.session.groupsSerial <= serial {
+                guard ContinuousClock.now < deadline, !Task.isCancelled else { return }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard !Task.isCancelled, self.profiles.store.selectedID == profileID else { return }
+            let plan = GroupSelections.plan(self.groupSelections.selections(for: profileID), groups: self.session.groups)
+            self.groupSelections.apply(plan, for: profileID)
+            // The picks are already in the store; this only tells the core.
+            for selection in plan.activations {
+                self.session.select(group: selection.group, outbound: selection.node)
             }
         }
     }
@@ -256,9 +350,13 @@ final class AppModel {
     /// Applies link or mode changes to a running tunnel without disconnecting.
     func applyLinkChanges() async {
         guard tunnel.isConnected, let runningContent else { return }
+        let baseline = session.groupsSerial
         do {
             try await tunnel.reload(settings.value.startOptions(content: try compose(runningContent, probe: runningProbe)))
             lastError = nil
+            // sing-box's reload builds a new instance: selectors are back at
+            // the profile's default, so put the user's picks back.
+            if !runningProbe { restoreGroupSelections(after: baseline) }
         } catch {
             lastError = "线路设置未生效：\(error.localizedDescription)"
         }
@@ -384,6 +482,7 @@ final class AppModel {
                 lastError = error.localizedDescription
                 return
             }
+            reconcileRouteOverrides(content: content, profileID: profile.id)
         }
         let composed: String
         do { composed = try compose(content, probe: overrideContent != nil) } catch {
@@ -393,8 +492,10 @@ final class AppModel {
         runningContent = content
         runningProbe = overrideContent != nil
         let settings = settings.value
+        let baseline = session.groupsSerial
         await tunnel.connect(settings.startOptions(content: composed),
                              onDemand: (settings.onDemandEnabled, settings.onDemandRules))
+        if overrideContent == nil { restoreGroupSelections(after: baseline) }
     }
 
     /// Switching profile while connected restarts the tunnel with it.

@@ -9,6 +9,10 @@ import ParalluxKit
 final class ProfileService {
     let store: ProfileStore
     private(set) var updating: Set<UUID> = []
+    /// One counter per profile, bumped whenever its content changes (remote
+    /// refresh, edit, restore). The routing page and a running tunnel watch
+    /// this instead of polling the file (fix-profile-refresh-routing).
+    private(set) var revisions: [UUID: Int] = [:]
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private let log = Logger(subsystem: "io.github.visual-z.parallux", category: "profiles")
 
@@ -56,6 +60,18 @@ final class ProfileService {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
     }
 
+    func revision(of id: UUID?) -> Int { id.flatMap { revisions[$0] } ?? 0 }
+
+    /// What `RoutingView` keys its load task on: the profile and its content.
+    struct LoadKey: Equatable {
+        var profile: UUID?
+        var revision: Int
+    }
+
+    var loadKey: LoadKey { LoadKey(profile: store.selectedID, revision: revision(of: store.selectedID)) }
+
+    private func contentChanged(_ id: UUID) { revisions[id, default: 0] += 1 }
+
     func content(of profile: Profile) async throws -> String {
         switch profile.kind {
         case .local, .remote:
@@ -89,6 +105,7 @@ final class ProfileService {
             guard let path = profile.icloudPath else { return }
             try Data(content.utf8).write(to: Self.iCloudDriveRoot.appendingPathComponent(path), options: .atomic)
         }
+        contentChanged(profile.id)
     }
 
     /// The same check the extension's libbox will run, so a broken profile
@@ -202,6 +219,7 @@ final class ProfileService {
             let (content, usage) = try await Self.download(url)
             try Self.validate(content)
             try store.setContent(content, for: profile.id)
+            contentChanged(profile.id)
             var updated = store.profiles.first { $0.id == profile.id } ?? profile
             updated.lastUpdated = Date()
             // The figures of this download replace the last ones, also when

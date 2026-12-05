@@ -212,7 +212,7 @@ struct RerouteSheet: View {
                 Button("应用") {
                     guard let rule, let profileID = app.profiles.store.selectedID else { dismiss(); return }
                     var overrides = app.routeOverrides.overrides(for: profileID)
-                    overrides.set(rule: rule, outbound: target.isEmpty ? nil : target, name: name.isEmpty ? nil : name)
+                    overrides.set(rule: rule, in: profile, outbound: target.isEmpty ? nil : target, name: name.isEmpty ? nil : name)
                     app.routeOverrides.set(overrides, for: profileID)
                     Task { await app.applyLinkChanges() }
                     dismiss()
@@ -222,7 +222,7 @@ struct RerouteSheet: View {
         }
         .onAppear {
             guard let rule, let profileID = app.profiles.store.selectedID else { return }
-            let existing = app.routeOverrides.overrides(for: profileID).items.first { $0.ruleIndex == rule.index }
+            let existing = app.routeOverrides.overrides(for: profileID).override(for: rule.index, in: profile)
             target = existing?.outbound ?? ""
             name = existing?.name ?? ""
         }

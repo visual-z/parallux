@@ -27,13 +27,25 @@ struct RoutingView: View {
                     Button("连接") { Task { await app.setOn(true) } }.buttonStyle(.borderedProminent)
                 }
             } else {
-                switch view {
-                case .map:
-                    RouteMapView(model: model, search: search, selectedExit: $selectedExit, map: $steady, reroute: { rerouting = $0 })
-                case .groups:
-                    GroupsView(search: search)
-                case .explain:
-                    ExplainView(model: model, target: $explainTarget, reroute: { rerouting = $0 })
+                VStack(spacing: 0) {
+                    if let notice = model.overridesNotice {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.branch")
+                            Text(notice).lineLimit(2)
+                            Spacer(minLength: 0)
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
+                        .padding(.horizontal, DesignMetrics.pageInset).padding(.vertical, 6)
+                        .background(.quaternary.opacity(0.4))
+                    }
+                    switch view {
+                    case .map:
+                        RouteMapView(model: model, search: search, selectedExit: $selectedExit, map: $steady, reroute: { rerouting = $0 })
+                    case .groups:
+                        GroupsView(search: search)
+                    case .explain:
+                        ExplainView(model: model, target: $explainTarget, reroute: { rerouting = $0 })
+                    }
                 }
             }
         }
@@ -66,7 +78,9 @@ struct RoutingView: View {
                 .inspectorColumnWidth(min: 300, ideal: 340, max: 420)
         }
         .sheet(item: $rerouting) { item in RerouteSheet(model: model, item: item) }
-        .task(id: app.profiles.store.selectedID) { await model.load(app) }
+        // A refreshed subscription keeps the same profile id; the revision is
+        // what tells this page its content changed (fix-profile-refresh-routing).
+        .task(id: app.profiles.loadKey) { await model.load(app) }
         .onAppear(perform: consumePendingTarget)
         .onReceive(NotificationCenter.default.publisher(for: .explainRoute)) { _ in consumePendingTarget() }
         .visibleStream(.connections, session: app.session)

@@ -105,7 +105,7 @@ struct NodePicker: View {
                     let current = sub.items.first { $0.tag == sub.selected }
                     NodeRow(title: item.tag, detail: sub.selected,
                             delay: current?.delay ?? 0, selected: item.tag == group.selected, chevron: expanded == item.tag ? .down : .right)
-                        .onTapGesture { if group.selectable { session.select(group: group.tag, outbound: item.tag) } }
+                        .onTapGesture { if group.selectable { app.selectNode(group: group.tag, outbound: item.tag) } }
                         .contextMenu { Button(expanded == item.tag ? "收起" : "在这里展开") { expanded = expanded == item.tag ? nil : item.tag } }
                     if expanded == item.tag {
                         NodePicker(group: sub).padding(.leading, 12)
@@ -120,7 +120,7 @@ struct NodePicker: View {
                             delay: item.delay, selected: item.tag == group.selected, chevron: nil)
                         .onTapGesture {
                             // An automatic group cannot be pointed at a node; the panel explains how to pin one.
-                            if group.selectable { session.select(group: group.tag, outbound: item.tag) }
+                            if group.selectable { app.selectNode(group: group.tag, outbound: item.tag) }
                         }
                 }
             }

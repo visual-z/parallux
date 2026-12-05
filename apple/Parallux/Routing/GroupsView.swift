@@ -80,7 +80,7 @@ private struct ClassicGroup: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 8)], spacing: 8) {
                         ForEach(items) { item in
                             ClassicCard(item: item, isGroup: groupTags.contains(item.tag), selected: item.tag == group.selected)
-                                .onTapGesture { if group.selectable { session.select(group: group.tag, outbound: item.tag) } }
+                                .onTapGesture { if group.selectable { app.selectNode(group: group.tag, outbound: item.tag) } }
                         }
                     }
                 }

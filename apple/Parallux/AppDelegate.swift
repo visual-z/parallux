@@ -164,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let items = NSMenu()
             for node in group.items {
                 let title = node.delay > 0 ? "\(node.tag)  \(node.delay) ms" : node.tag
-                let item = ActionItem(title) { session.select(group: group.tag, outbound: node.tag) }
+                let item = ActionItem(title) { [app] in app.selectNode(group: group.tag, outbound: node.tag) }
                 item.state = node.tag == group.selected ? .on : .off
                 items.addItem(item)
             }

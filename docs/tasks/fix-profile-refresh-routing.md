@@ -72,11 +72,12 @@ baseline: 8b65758e0a76 (gate: test 625p/0f, swift-test 184p/0f)
 - **内容版本号。** `ProfileService` 增加单调递增的 `contentGeneration`，`update` / `save` 成功后加一。路由页的 `.task(id:)` 用「配置 id + generation」；不再依赖「更新订阅会重新 load」这个从未成立的假设。
 - **运行中的内容也换。** `AppModel` 用现有的 `withObservationTracking` 模式观察 generation；若选中的配置内容与 `runningContent` 不同，先对账覆盖层，再 `tunnel.reload` 热重载（sing-box 原生能力），不重连。诊断页的探针配置不替换。
 - **规则身份。** 覆盖层原来以「序号 + 条件文本」为身份：规则移位就丢，逻辑规则的条件文本是空串，两条逻辑规则会串。改为 `identity = action + 规范化后的匹配条件 JSON`（去 `outbound`，保留逻辑规则的 `type`/`mode`/子规则），外加同身份中的序号 `occurrence`。解析时新配置里同身份唯一就按身份落；多条同身份时优先原序号，其次 occurrence。旧格式在首次对账时按原序号或唯一条件迁移。
-- **对账而不是只判 stale。** `RouteOverrides.reconcile` 返回保留（已规范化）、删除（规则没了）、清目标（出站没了、名称保留）三份；App 把它写回 `RouteOverrideStore`，路由页给一行失效提示。`apply` 与 `names` / `reroutedIndices` 用同一个解析器，避免三处各自判断。
-- **选择持久化。** 新增按配置保存的 `GroupSelections`（组 tag → 成员 tag）。用户选择时记录；连接/热重载后等**一次新的分组快照**（`CoreSession.groupsGeneration` 增加）再对账并重放选择；只有组和成员都在才选。空快照来自旧实例，不作为「节点消失」的证据。
+- **对账而不是只判 stale。** `RouteOverrides.reconcile` 返回保留（已规范化）、删除（规则没了）、清目标（出站没了、名称保留）三份；App 把它写回 `RouteOverrideStore`，路由页给一行失效提示。`apply` 与 `names` / `reroutedIndices` 用同一个解析器，避免三处各自判断。旧格式里指纹为空（逻辑规则、`ip_is_private`、MATCH）的覆盖无法安全判断是哪一条，直接删除而不是猜。
+- **选择持久化。** 新增按配置保存的 `GroupSelections`（组 tag → 成员 tag）。用户选择时记录；连接/热重载后等**来自新内核的一条分组快照**再对账并重放选择。`CoreSession.groupsSerial` 在每个基础订阅（新内核连接）上递增，旧连接迟到的分组带旧序号且被忽略；只有组和成员都在才选。空快照来自新内核时才算「没有组」。
 - **为什么不用 `experimental.cache_file` + `store_selected`。** 它把选择写进扩展沙箱里的缓存文件，按配置 id 而不是按我们的配置模型；路由页仍需要自己的对账与「改走」层；而且 reload 时检查配置会与新实例争同一缓存文件（sing-box #406）。在我们已有的 command client 上做对账更小、更可控。
 - **否决：** 每次分组更新都重放选择（会与远程控制/自动组打架，只在自家 reload/connect 后做）；按节点显示名模糊匹配（同名不同 tag 会选错，竞品也都按名字/tag 精确匹配）；删除后保留悬空选择（每次重载都要再判一次，且用户看不到）。
-- 竞品选择「按名字」是有意的：Surge 手册、mihomo `selectedProxy`、sing-box `LoadSelected` 都以组内名字/tag 存在为前提；同名新服务器会被选中，这既是用户预期，也是本卡的处理方式。
+- 竞品选择「按名字」是有意的：Surge 手册、mihomo `selectedProxy`、sing-box `LoadSelected` 都以组内名字/tag 存在为前提。选择以 **组 tag + 成员 tag** 为身份：新配置里同名同 tag 的服务器会被选中；只有显示名相同、tag 变了的是另一个节点，选择回落默认，不猜。
+- **否决：按显示名模糊匹配。** 同名不同 tag 会选错；Surge/mihomo/sing-box 都按组内名字精确匹配。
 
 ## 验证命令
 
@@ -88,7 +89,15 @@ keel gate --record docs/tasks/fix-profile-refresh-routing.md
 
 ## 证据
 
-（待填）
+RED(swift): 9aa1b0d overridesFollowTheirRuleWhenTheSubscriptionReordersRules  # D1
+RED(swift): 9aa1b0d duplicateIdenticalRulesKeepTheirOwnOverride  # D2
+RED(swift): 9aa1b0d overridesAreDroppedOnlyWhenTheirRuleOrTargetIsGone  # D3
+RED(swift): 9aa1b0d logicalRulesAndEmptyFingerprintsDoNotShareOverrides  # D4
+RED(swift): 9aa1b0d legacyOverridesMigrateToTheNewRuleIdentity  # D5
+RED(swift): 9aa1b0d groupSelectionsAreRestoredOrDroppedAgainstTheNewGroups  # D6
+
+- RED 时的失败原文（代表，全部六条见 `keel verify-red` 回执）：D1 `Expectation failed: result.applied == [4]`；D3 `Expectation failed: kept.clearedTargets.map(\.name) == ["视频"]`；D5 `Expectation failed: reconciled.dropped.isEmpty`；D6 `Expectation failed: plan.activations == [...]`。
+- 竞品依据是官方手册与源码行为，不是拷贝：Surge 手册原文、mihomo `selector.go` 的 `ForceSet`/`selectedProxy`、Clash Verge Rev 的 `selected_nodes.rs` 对账规则、sing-box fork 的 `StartOrReloadService` 与 `selector.go`。
 
 ## 修订
 
@@ -96,6 +105,6 @@ keel gate --record docs/tasks/fix-profile-refresh-routing.md
 
 ## 交接
 
-- 做了什么：开卡，冻结完成定义与竞品依据。
-- 卡在哪：先写红测试。
-- 下一步：提交红测试，然后实现对账与内容版本号。
+- 做了什么：配置内容版本号与路由页重新载入；连接中的内核热重载；覆盖层按「动作 + 规范化条件 + 同条件序号」对账并迁移旧数据；分组选择按配置保存、在新内核的分组快照后恢复；失效覆写在路由页提示。
+- 卡在哪：D7 作者手测（签名构建上刷新订阅，看规则数、覆写标记与选中节点）。
+- 下一步：作者确认后把状态改为 done。

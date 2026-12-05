@@ -29,6 +29,10 @@ final class CoreSession {
     private(set) var status: CoreStatus?
     private(set) var rateHistory = RingBuffer<RatePoint>(capacity: rateHistoryCapacity)
     private(set) var groups: [OutboundGroupModel] = []
+    /// Serial of the base subscription that produced `groups`. Every reopen is
+    /// a new core connection with a higher serial, so a caller can wait for a
+    /// snapshot newer than the one it saw (fix-profile-refresh-routing).
+    private(set) var groupsSerial = 0
     private(set) var routeModes: [String] = []
     private(set) var routeMode: String?
     private(set) var connections: [ConnectionRow] = []
@@ -50,6 +54,10 @@ final class CoreSession {
     @ObservationIgnored private var nextLogID = 0
     @ObservationIgnored private var connectionConsumers = 0
     @ObservationIgnored private var logConsumers = 0
+    /// Handed to each base subscription; never reset, so an old stream's late
+    /// message can be told apart from the new core's first snapshot. Starts at
+    /// 1 so the first connection is newer than the initial `groupsSerial` 0.
+    @ObservationIgnored private var nextBaseSerial = 1
 
     var isRunning: Bool { base != nil || previewing }
 
@@ -110,7 +118,9 @@ final class CoreSession {
         guard base == nil else { return }
         retries = [:]
         startedAt = Date()
-        base = Stream(session: self, commands: Self.baseCommands, kind: .base)
+        let serial = nextBaseSerial
+        nextBaseSerial += 1
+        base = Stream(session: self, commands: Self.baseCommands, kind: .base, serial: serial)
         loadDeprecatedNotes()
         if connectionConsumers > 0 { openConnections() }
         if logConsumers > 0 { openLogs() }
@@ -268,7 +278,13 @@ final class CoreSession {
         rateHistory.append(RatePoint(uplink: message.uplink, downlink: message.downlink))
     }
 
-    fileprivate func receive(groups: [OutboundGroupModel]) { self.groups = groups }
+    /// A late message from an older base subscription must not overwrite the
+    /// new core's snapshot after a reload.
+    fileprivate func receive(groups: [OutboundGroupModel], serial: Int) {
+        guard serial >= groupsSerial else { return }
+        groupsSerial = serial
+        self.groups = groups
+    }
 
     fileprivate func receive(routeModes: [String], current: String) {
         self.routeModes = routeModes.filter { !$0.isEmpty }
@@ -334,7 +350,9 @@ final class CoreSession {
         switch kind {
         case .base:
             base?.close()
-            base = Stream(session: self, commands: Self.baseCommands, kind: .base)
+            let serial = nextBaseSerial
+            nextBaseSerial += 1
+            base = Stream(session: self, commands: Self.baseCommands, kind: .base, serial: serial)
         case .connections:
             guard connectionConsumers > 0 else { return }
             connectionStream?.close()
@@ -364,8 +382,8 @@ final class CoreSession {
         // it starts must not run Disconnect *before* Connect and leak a stream.
         private let lifecycle = DispatchQueue(label: "parallux.command-stream.lifecycle", qos: .utility)
 
-        init(session: CoreSession, commands: [Int32], kind: StreamKind) {
-            let handler = Handler(session: session, kind: kind)
+        init(session: CoreSession, commands: [Int32], kind: StreamKind, serial: Int = 0) {
+            let handler = Handler(session: session, kind: kind, serial: serial)
             self.handler = handler
             let options = LibboxCommandClientOptions()
             for command in commands { options.addCommand(command) }
@@ -413,10 +431,15 @@ final class CoreSession {
         weak var session: CoreSession?
         let kind: StreamKind
         let feed: PxbridgeConnectionFeed?
-        init(session: CoreSession, kind: StreamKind) {
+        /// The base subscription this callback belongs to (0 for the others).
+        let serial: Int
+        /// Set when the app closed the stream itself; its disconnect is not a loss.
+        nonisolated(unsafe) var closed = false
+        init(session: CoreSession, kind: StreamKind, serial: Int) {
             self.session = session
             self.kind = kind
             feed = kind == .connections ? PxbridgeNewConnectionFeed() : nil
+            self.serial = serial
         }
 
         private func main(_ body: @escaping @MainActor (CoreSession) -> Void) {
@@ -452,7 +475,8 @@ final class CoreSession {
                 }
                 groups.append(.init(tag: group.tag, type: group.type, selectable: group.selectable, selected: group.selected, items: items))
             }
-            main { $0.receive(groups: groups) }
+            let serial = serial
+            main { $0.receive(groups: groups, serial: serial) }
         }
 
         func initializeClashMode(_ modeList: (any LibboxStringIteratorProtocol)?, currentMode: String?) {
