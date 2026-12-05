@@ -73,7 +73,7 @@ baseline: 8b65758e0a76 (gate: test 625p/0f, swift-test 184p/0f)
 - **运行中的内容也换。** `AppModel` 用现有的 `withObservationTracking` 模式观察 generation；若选中的配置内容与 `runningContent` 不同，先对账覆盖层，再 `tunnel.reload` 热重载（sing-box 原生能力），不重连。诊断页的探针配置不替换。
 - **规则身份。** 覆盖层原来以「序号 + 条件文本」为身份：规则移位就丢，逻辑规则的条件文本是空串，两条逻辑规则会串。改为 `identity = action + 规范化后的匹配条件 JSON`（去 `outbound`，保留逻辑规则的 `type`/`mode`/子规则），外加同身份中的序号 `occurrence`。解析时新配置里同身份唯一就按身份落；多条同身份时优先原序号，其次 occurrence。旧格式在首次对账时按原序号或唯一条件迁移。
 - **对账而不是只判 stale。** `RouteOverrides.reconcile` 返回保留（已规范化）、删除（规则没了）、清目标（出站没了、名称保留）三份；App 把它写回 `RouteOverrideStore`，路由页给一行失效提示。`apply` 与 `names` / `reroutedIndices` 用同一个解析器，避免三处各自判断。旧格式里指纹为空（逻辑规则、`ip_is_private`、MATCH）的覆盖无法安全判断是哪一条，直接删除而不是猜。
-- **选择持久化。** 新增按配置保存的 `GroupSelections`（组 tag → 成员 tag）。用户选择时记录；App 观察 `CoreSession.groupsSerial`，每来一次**来自新内核的完整分组快照**就对账并重放选择（连接、热重载、网络重连，以及启动时已在运行的隧道都覆盖）。`groupsSerial` 在每个基础订阅上递增，旧连接迟到的分组带旧序号且被忽略；只有组和成员都在才选。新内核发来的空分组快照才算「没有组」。
+- **选择持久化。** 新增按配置保存的 `GroupSelections`（组 tag → 成员 tag）。用户选择时记录；App 观察 `CoreSession.groupsSerial`，每来一次**来自新内核的完整分组快照**就对账并重放选择（连接、热重载、网络重连，以及启动时已在运行的隧道都覆盖）。代理 off 时跑的是没有分组的 `DirectProfile`，它的空快照不作为节点消失的证据；打开代理后的下一份快照再对账。`groupsSerial` 在每个基础订阅上递增，旧连接迟到的分组带旧序号且被忽略；只有组和成员都在才选。代理 on 时，新内核发来的空分组快照才算「没有组」。
 - **为什么不用 `experimental.cache_file` + `store_selected`。** 它把选择写进扩展沙箱里的缓存文件，按配置 id 而不是按我们的配置模型；路由页仍需要自己的对账与「改走」层；而且 reload 时检查配置会与新实例争同一缓存文件（sing-box #406）。在我们已有的 command client 上做对账更小、更可控。
 - **否决：** 每次分组更新都重放选择（会与远程控制/自动组打架，只在自家 reload/connect 后做）；按节点显示名模糊匹配（同名不同 tag 会选错，竞品也都按名字/tag 精确匹配）；删除后保留悬空选择（每次重载都要再判一次，且用户看不到）。
 - 竞品选择「按名字」是有意的：Surge 手册、mihomo `selectedProxy`、sing-box `LoadSelected` 都以组内名字/tag 存在为前提。选择以 **组 tag + 成员 tag** 为身份：新配置里同名同 tag 的服务器会被选中；只有显示名相同、tag 变了的是另一个节点，选择回落默认，不猜。
@@ -100,6 +100,7 @@ RED(swift): 9aa1b0d groupSelectionsAreRestoredOrDroppedAgainstTheNewGroups  # D6
 - 竞品依据是官方手册与源码行为，不是拷贝：Surge 手册原文、mihomo `selector.go` 的 `ForceSet`/`selectedProxy`、Clash Verge Rev 的 `selected_nodes.rs` 对账规则、sing-box fork 的 `StartOrReloadService` 与 `selector.go`。
 GATE: 5ab6cd07bfb1+dirty ok tree:d165ecdbae16 build=0 vet=0 test=0[625p/0f] fmt=0 swift-test=0[190p/0f] apple-build=0 server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-05)
 GATE: 4057c0fcfd65+dirty ok tree:f82808ad2d1f build=0 vet=0 test=0[625p/0f] fmt=0 swift-test=0[190p/0f] apple-build=0 server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-06)
+GATE: d903cdfa0a32+dirty ok tree:ca8cf0bf8628 build=0 vet=0 test=0[625p/0f] fmt=0 swift-test=0[190p/0f] apple-build=0 server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-06)
 
 ## 修订
 

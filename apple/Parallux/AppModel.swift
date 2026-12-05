@@ -207,7 +207,11 @@ final class AppModel {
 
     private func restoreSelectionsIfNewer() {
         let serial = session.groupsSerial
-        guard !runningProbe, serial > selectionRestoreSerial, let profileID = profiles.store.selectedID else { return }
+        // 代理 off runs DirectProfile, which has no groups: its empty snapshot
+        // is not evidence that the user's nodes disappeared. The next reload
+        // with 代理 on brings the real groups back.
+        guard !runningProbe, linkSettings.value.switches.proxy,
+              serial > selectionRestoreSerial, let profileID = profiles.store.selectedID else { return }
         selectionRestoreSerial = serial
         let plan = GroupSelections.plan(groupSelections.selections(for: profileID), groups: session.groups)
         groupSelections.apply(plan, for: profileID)
