@@ -17,11 +17,8 @@ enum CommandTarget {
     static var remote: Remote? { lock.withLock { current } }
     static func set(_ remote: Remote?) { lock.withLock { current = remote } }
 
-    private static func options(_ remote: Remote) -> LibboxRemoteConnectionOptions {
-        let options = LibboxRemoteConnectionOptions()
-        options.url = RemoteServerAddress.connectURL(remote.server.address)
-        options.secret = remote.secret
-        return options
+    private static func options(_ remote: Remote) -> LibboxRemoteConnectionOptions? {
+        PxbridgeNewRemoteOptions(RemoteServerAddress.connectURL(remote.server.address), remote.secret)
     }
 
     /// A streaming client for `handler`.

@@ -6,3 +6,4 @@
 | 名称 | 证明什么 | 位置 | 用法 |
 |---|---|---|---|
 | ⟨例：私有守护进程⟩ | ⟨在独立 socket 与数据目录下启动真实服务，不碰作者正在用的实例⟩ | ⟨`tests/support/daemon.rs`⟩ | ⟨`let d = PrivateDaemon::start()?;`⟩ |
+| App 会话回环 | 直接运行本次 Debug 构建的 CoreSession，跨 Swift/gomobile 边界核对真实订阅；无需签名或系统扩展 | `tools/appsession/session_test.go` | `scripts/test-app-session.sh` |

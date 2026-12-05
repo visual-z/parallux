@@ -372,7 +372,9 @@ final class CoreSession {
             options.statusInterval = Int64(NSEC_PER_SEC)
             let client = ClientHandle(value: CommandTarget.client(handler, options))
             self.client = client
-            connect = DispatchWorkItem {
+            // WorkItem's legacy block type does not require @Sendable. Without
+            // it Swift 6 infers MainActor here and traps on the lifecycle queue.
+            connect = DispatchWorkItem { @Sendable in
                 do {
                     guard let client = client.value else { throw CocoaError(.featureUnsupported) }
                     try client.connect()

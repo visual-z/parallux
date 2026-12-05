@@ -34,7 +34,7 @@ func TestTheBuiltAppCanOpenSampleAndCloseItsCommandStreams(t *testing.T) {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, os.Getenv("PARALLUX_SESSION_PROBE"), listener.Addr().String()).CombinedOutput()
 	if err != nil {
-		t.Fatalf("built CoreSession subprocess: %v: %s", err, out)
+		t.Fatalf("built CoreSession subprocess (%d wire subscriptions): %v: %s", service.subscriptions.Load(), err, out)
 	}
 	if ctx.Err() != nil || service.subscriptions.Load() != 3 || service.valid.Load() != 1 || service.invalid.Load() != 0 {
 		t.Fatalf("subscriptions=%d valid mode writes=%d invalid=%d", service.subscriptions.Load(), service.valid.Load(), service.invalid.Load())

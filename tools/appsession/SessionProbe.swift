@@ -5,7 +5,7 @@ import ParalluxKit
 /// Subprocess so a Swift actor trap fails one test rather than killing the test runner.
 /// No AppModel, GUI, installed extension, persistent settings or real remote device.
 @main struct SessionProbe {
-    enum Failure: Error { case wrongAddress, snapshot, selection, staleRows, retainedRows }
+    enum Failure: Error { case wrongAddress, snapshot, timeout(generation: Int, rows: Int, uplink: Int64?, modes: Int), selection, staleRows, retainedRows }
 
     @MainActor static func main() async {
         do { try await run() } catch {
@@ -30,7 +30,7 @@ import ParalluxKit
                 }
                 try await Task.sleep(for: .milliseconds(50))
             }
-            throw Failure.snapshot
+            throw Failure.timeout(generation: generation, rows: session.connections.count, uplink: session.connections.first?.uplinkTotal, modes: session.routeModes.count)
         }
 
         session.start()
