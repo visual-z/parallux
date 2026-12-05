@@ -53,13 +53,8 @@ final class AppModel {
     @ObservationIgnored private var runningContent: String?
     /// The running content is diagnostics' probe profile (never made direct).
     @ObservationIgnored private var runningProbe = false
-    @ObservationIgnored private var selectionRestore: Task<Void, Never>?
-    /// Why 30 s: sing-box starts by downloading remote rule-sets, and a
-    /// subscription can bring hundreds of groups; Clash Verge Rev waits the
-    /// same 30 s for provider-backed groups to settle. Assumed value; measure
-    /// the "core … started" log line against the first group snapshot if this
-    /// ever fires.
-    static let selectionRestoreLimit: Duration = .seconds(30)
+    /// The newest base-subscription serial whose picks were replayed.
+    @ObservationIgnored private var selectionRestoreSerial = 0
 
     var session: CoreSession { tunnel.session }
 
@@ -81,6 +76,7 @@ final class AppModel {
         }
         observeTunnel()
         observeProfileContent()
+        observeGroupSnapshots()
         observeLinkHealth()
         observeLinkSet(previous: links.links)
         linkStats.relayCarriers = { [weak self] in self?.relayCarrierTags ?? [:] }
@@ -130,11 +126,6 @@ final class AppModel {
             Task { @MainActor in
                 guard let self else { return }
                 if self.tunnel.isConnected { self.linkStats.start() } else { self.linkStats.stop() }
-                // A restore can never finish once the tunnel is gone; do not
-                // leave it waiting for a group snapshot that will not come.
-                if self.tunnel.vpnStatus == .disconnected || self.tunnel.vpnStatus == .invalid {
-                    self.selectionRestore?.cancel()
-                }
                 self.observeTunnel()
             }
         }
@@ -172,11 +163,9 @@ final class AppModel {
             return
         }
         runningContent = content
-        let baseline = session.groupsSerial
         do {
             try await tunnel.reload(settings.value.startOptions(content: composed))
             lastError = nil
-            restoreGroupSelections(after: baseline)
         } catch {
             lastError = "配置已更新，但内核未能热重载：\(error.localizedDescription)"
         }
@@ -200,26 +189,31 @@ final class AppModel {
         if let id = profiles.store.selectedID { groupSelections.remember(group: group, node: outbound, for: id) }
     }
 
-    /// Replays remembered picks once a group snapshot from a base subscription
-    /// newer than `serial` arrives. The snapshot is sing-box's complete group
-    /// list in one callback; anything missing from it is gone.
-    private func restoreGroupSelections(after serial: Int) {
-        selectionRestore?.cancel()
-        guard let profileID = profiles.store.selectedID else { return }
-        selectionRestore = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let deadline = ContinuousClock.now + Self.selectionRestoreLimit
-            while self.session.groupsSerial <= serial {
-                guard ContinuousClock.now < deadline, !Task.isCancelled else { return }
-                try? await Task.sleep(for: .milliseconds(100))
+    /// Every new base subscription sends one complete group list. Replaying
+    /// the profile's picks against it covers our own reloads, a reconnect, and
+    /// a tunnel that was already running when the app launched. A late
+    /// message from an old subscription carries an older serial and is skipped.
+    private func observeGroupSnapshots() {
+        withObservationTracking {
+            _ = session.groupsSerial
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.restoreSelectionsIfNewer()
+                self.observeGroupSnapshots()
             }
-            guard !Task.isCancelled, self.profiles.store.selectedID == profileID else { return }
-            let plan = GroupSelections.plan(self.groupSelections.selections(for: profileID), groups: self.session.groups)
-            self.groupSelections.apply(plan, for: profileID)
-            // The picks are already in the store; this only tells the core.
-            for selection in plan.activations {
-                self.session.select(group: selection.group, outbound: selection.node)
-            }
+        }
+    }
+
+    private func restoreSelectionsIfNewer() {
+        let serial = session.groupsSerial
+        guard !runningProbe, serial > selectionRestoreSerial, let profileID = profiles.store.selectedID else { return }
+        selectionRestoreSerial = serial
+        let plan = GroupSelections.plan(groupSelections.selections(for: profileID), groups: session.groups)
+        groupSelections.apply(plan, for: profileID)
+        // The picks are already in the store; this only tells the core.
+        for selection in plan.activations {
+            session.select(group: selection.group, outbound: selection.node)
         }
     }
 
@@ -353,13 +347,9 @@ final class AppModel {
     /// Applies link or mode changes to a running tunnel without disconnecting.
     func applyLinkChanges() async {
         guard tunnel.isConnected, let runningContent else { return }
-        let baseline = session.groupsSerial
         do {
             try await tunnel.reload(settings.value.startOptions(content: try compose(runningContent, probe: runningProbe)))
             lastError = nil
-            // sing-box's reload builds a new instance: selectors are back at
-            // the profile's default, so put the user's picks back.
-            if !runningProbe { restoreGroupSelections(after: baseline) }
         } catch {
             lastError = "线路设置未生效：\(error.localizedDescription)"
         }
@@ -495,10 +485,8 @@ final class AppModel {
         runningContent = content
         runningProbe = overrideContent != nil
         let settings = settings.value
-        let baseline = session.groupsSerial
         await tunnel.connect(settings.startOptions(content: composed),
                              onDemand: (settings.onDemandEnabled, settings.onDemandRules))
-        if overrideContent == nil { restoreGroupSelections(after: baseline) }
     }
 
     /// Switching profile while connected restarts the tunnel with it.
