@@ -71,8 +71,7 @@ struct OverviewView: View {
                     .id(app.refusedModeChoices)
                 }
             }
-            .onAppear { session.retainConnections() }
-            .onDisappear { session.releaseConnections() }
+            .visibleStream(.connections, session: session)
         }
     }
 

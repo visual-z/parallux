@@ -1,6 +1,6 @@
 ---
 type: fix
-status: doing
+status: awaiting-author
 weight: full
 created: 2026-12-05
 baseline: dff6206c1a89
@@ -18,6 +18,10 @@ baseline: dff6206c1a89
 
 - 连接订阅、Go/Swift 的界面快照、流的退订与重连、主窗口和弹出面板的可见性。日志页也使用同一个可见性判据。
 - 不改 sing-box、gRPC、XPC、线路选择、远程控制协议、采样间隔或历史条数；不动运行中的 App。
+
+## 不变量
+
+- INV-22：订阅份数由挂载与可见性共同决定。
 
 ## 观测面
 
@@ -57,8 +61,14 @@ keel gate --record docs/tasks/fix-connection-feed.md
 
 ## 证据
 
-基线：Go 628、Swift 217；App 与扩展编译通过。
+RED: 3cbaec0 -run ^TestConnectionFeedSamplesBurstsWithoutDroppingDeltas$ ./core/pxbridge  # D1
+RED(swift): 3cbaec0 connectionDemandBalancesAcrossVisibilityAndMountChanges  # D3
+
+基线：Go 628、Swift 217。开卡的逐批投影实现接收 64 批就排序、读整表各 64 次；修后同样 64 批只在取样时各一次。`TestConnectionFeedRoundTripsAStartedServiceSubscription` 用真实 libbox 客户端对本地临时 gRPC 服务，核对 NEW、UPDATE、CLOSE、reset 重用 ID 和出口链。
+GATE: 3cbaec06bac6+dirty ok tree:660e110a9394 build=0 vet=0 test=0[631p/0f] fmt=0 swift-test=0[219p/0f] apple-build=0 server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-05)
 
 ## 交接
 
-- 已定位 CPU 热栈；保留 11-30 触发原因未定的判断。
+- 做了什么：连接在每条订阅自己的 libbox store 里顺序合并，一秒至多一份脏快照；主线程不再遍历 Go 对象；页面按实际可见性取得订阅，旧订阅的回调和重试不作用到新订阅。
+- 卡在哪：需要签名版本上的窗口交互与实际负载复测，未改动本机运行中的版本。
+- 下一步：按 D3、D4 检查遮挡、重连和长时间高流量期间的 CPU。

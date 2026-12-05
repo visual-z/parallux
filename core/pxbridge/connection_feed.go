@@ -24,7 +24,7 @@ type connectionSource interface {
 type ConnectionFeed struct {
 	mu     sync.Mutex
 	source connectionSource
-	latest []byte
+	dirty  bool
 }
 
 func NewConnectionFeed() *ConnectionFeed { return &ConnectionFeed{source: libbox.NewConnections()} }
@@ -36,15 +36,23 @@ func (f *ConnectionFeed) Apply(events *libbox.ConnectionEvents) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.source.ApplyEvents(events)
-	f.latest, _ = json.Marshal(f.rows())
+	f.dirty = true
 }
 
+// TakeSnapshot returns nil when nothing changed, but [] after a reset to an
+// empty table. Capture immutable values under the lock; encoding them need not
+// block the next event. Only strings, integers, bools and string slices occur.
 func (f *ConnectionFeed) TakeSnapshot() []byte {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := f.latest
-	f.latest = nil
-	return out
+	if !f.dirty {
+		f.mu.Unlock()
+		return nil
+	}
+	rows := f.rows()
+	f.dirty = false
+	f.mu.Unlock()
+	data, _ := json.Marshal(rows)
+	return data
 }
 
 type connectionRow struct {
@@ -87,7 +95,13 @@ func (f *ConnectionFeed) rows() []connectionRow {
 		for tags := c.Chain(); tags.HasNext(); {
 			chain = append(chain, tags.Next())
 		}
-		rows = append(rows, connectionRow{ID: c.ID, Process: process, Destination: c.DisplayDestination(), Rule: c.Rule, Outbound: c.Outbound, Chain: chain, Network: c.Network, UplinkTotal: c.UplinkTotal, DownlinkTotal: c.DownlinkTotal, CreatedAt: c.CreatedAt, IsClosed: c.ClosedAt > 0, Uplink: c.Uplink, Downlink: c.Downlink, OutboundType: c.OutboundType})
+		rows = append(rows, connectionRow{
+			ID: c.ID, Process: process, Destination: c.DisplayDestination(),
+			Rule: c.Rule, Outbound: c.Outbound, OutboundType: c.OutboundType, Chain: chain,
+			Network: c.Network, CreatedAt: c.CreatedAt, IsClosed: c.ClosedAt > 0,
+			UplinkTotal: c.UplinkTotal, DownlinkTotal: c.DownlinkTotal,
+			Uplink: c.Uplink, Downlink: c.Downlink,
+		})
 	}
 	return rows
 }

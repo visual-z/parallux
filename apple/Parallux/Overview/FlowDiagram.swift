@@ -398,37 +398,3 @@ final class FlowMotion {
         return Frame(layout: layout, particles: particleModel.particles)
     }
 }
-
-/// Reports whether the window this view sits in is visible at all (not
-/// closed, minimised or fully covered), so the diagram can stop animating.
-private struct WindowVisibility: NSViewRepresentable {
-    @Binding var isVisible: Bool
-
-    func makeNSView(context: Context) -> Probe {
-        let probe = Probe()
-        probe.onChange = { visible in
-            // Reported from AppKit callbacks that can fire during a SwiftUI update.
-            DispatchQueue.main.async { if isVisible != visible { isVisible = visible } }
-        }
-        return probe
-    }
-
-    func updateNSView(_ view: Probe, context: Context) {}
-
-    final class Probe: NSView {
-        var onChange: (Bool) -> Void = { _ in }
-
-        // Selector-based observation: AppKit drops it when the view goes
-        // away, so there is nothing to undo in deinit.
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
-            if let window {
-                NotificationCenter.default.addObserver(self, selector: #selector(report), name: NSWindow.didChangeOcclusionStateNotification, object: window)
-            }
-            report()
-        }
-
-        @objc private func report() { onChange(window?.occlusionState.contains(.visible) ?? false) }
-    }
-}

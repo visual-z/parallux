@@ -69,8 +69,7 @@ struct RoutingView: View {
         .task(id: app.profiles.store.selectedID) { await model.load(app) }
         .onAppear(perform: consumePendingTarget)
         .onReceive(NotificationCenter.default.publisher(for: .explainRoute)) { _ in consumePendingTarget() }
-        .onAppear { app.session.retainConnections() }
-        .onDisappear { app.session.releaseConnections() }
+        .visibleStream(.connections, session: app.session)
     }
 
     private func consumePendingTarget() {

@@ -4,7 +4,7 @@ public struct StreamDemand: Sendable {
     private var held = false
     public init() {}
     public mutating func update(mounted: Bool, visible: Bool) -> Bool? {
-        let next = mounted
+        let next = mounted && visible
         guard next != held else { return nil }
         held = next
         return next

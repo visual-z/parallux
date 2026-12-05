@@ -20,8 +20,7 @@ struct PanelView: View {
         }
         .frame(width: 340)
         .environment(app.session)
-        .onAppear { app.session.retainConnections() }
-        .onDisappear { app.session.releaseConnections() }
+        .visibleStream(.connections, session: app.session)
     }
 }
 

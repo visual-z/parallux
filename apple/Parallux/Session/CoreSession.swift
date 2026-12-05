@@ -25,9 +25,6 @@ final class CoreSession {
     static let rateHistoryCapacity = 120
     /// Why 3000: SFM's logMaxLines; a few hundred KB of text at most.
     static let logCapacity = 3000
-    /// Why 500: closed connections are kept for the 「已关闭」 filter; past a
-    /// few hundred the table is unreadable and memory grows with every request.
-    static let closedConnectionCapacity = 500
 
     private(set) var status: CoreStatus?
     private(set) var rateHistory = RingBuffer<RatePoint>(capacity: rateHistoryCapacity)
@@ -49,7 +46,6 @@ final class CoreSession {
 
     @ObservationIgnored private var base: Stream?
     @ObservationIgnored private var connectionStream: Stream?
-    @ObservationIgnored private var connectionStore: LibboxConnections?
     @ObservationIgnored private var logStream: Stream?
     @ObservationIgnored private var nextLogID = 0
     @ObservationIgnored private var connectionConsumers = 0
@@ -135,7 +131,6 @@ final class CoreSession {
         routeModes = []
         routeMode = nil
         connections = []
-        connectionStore = nil
         rateHistory.removeAll()
         retries = [:]
     }
@@ -144,7 +139,7 @@ final class CoreSession {
 
     func retainConnections() {
         connectionConsumers += 1
-        if connectionConsumers == 1, isRunning { openConnections() }
+        if connectionConsumers == 1, base != nil { openConnections() }
     }
 
     func releaseConnections() {
@@ -152,12 +147,13 @@ final class CoreSession {
         if connectionConsumers == 0 {
             connectionStream?.close()
             connectionStream = nil
+            if !previewing { connections = [] }
         }
     }
 
     func retainLogs() {
         logConsumers += 1
-        if logConsumers == 1, isRunning { openLogs() }
+        if logConsumers == 1, base != nil { openLogs() }
     }
 
     func releaseLogs() {
@@ -169,8 +165,7 @@ final class CoreSession {
     }
 
     private func openConnections() {
-        connectionStore = LibboxNewConnections()
-        // A fresh store: after a reload the core numbers connections anew.
+        connections = [] // A new subscription starts with its own reset.
         connectionStream = Stream(session: self, commands: [LibboxCommandConnections], kind: .connections)
     }
 
@@ -279,22 +274,8 @@ final class CoreSession {
 
     fileprivate func receive(routeMode: String) { self.routeMode = routeMode }
 
-    fileprivate func receive(connectionEvents: StreamValue<LibboxConnectionEvents>) {
-        guard let store = connectionStore else { return }
-        store.apply(connectionEvents.value)
-        store.filterState(Int32(LibboxConnectionStateAll))
-        store.sortByDate()
-        var rows: [ConnectionRow] = []
-        var closed = 0
-        let iterator = store.iterator()
-        while let iterator, iterator.hasNext(), let connection = iterator.next() {
-            let row = Self.row(connection)
-            if row.isClosed {
-                closed += 1
-                if closed > Self.closedConnectionCapacity { continue }
-            }
-            rows.append(row)
-        }
+    private func publish(_ rows: [ConnectionRow], from handler: Handler) {
+        guard accepts(handler) else { return }
         connections = rows
     }
 
@@ -313,19 +294,35 @@ final class CoreSession {
         if retries.values.allSatisfy({ $0 == 0 }) { lastError = nil }
     }
 
-    /// Reconnects a stream the core closed, a bounded number of times
-    /// (StreamRetry); only then is the error shown.
-    fileprivate func receive(lost kind: StreamKind, message: String?) {
-        guard isRunning else { return }
+    private func currentStream(_ kind: StreamKind) -> Stream? {
+        switch kind {
+        case .base: base
+        case .connections: connectionStream
+        case .logs: logStream
+        }
+    }
+
+    private func accepts(_ handler: Handler) -> Bool {
+        guard let stream = currentStream(handler.kind) else { return false }
+        return stream.handler === handler && !stream.lost
+    }
+
+    /// One base client has several gRPC streams: they can all report the same
+    /// loss. Only the first schedules a retry, and it belongs to that client.
+    private func receiveLoss(from handler: Handler, message: String?) {
+        let kind = handler.kind
+        guard let stream = currentStream(kind), accepts(handler) else { return }
+        stream.lost = true
+        stream.sampler?.cancel()
         let attempt = retries[kind] ?? 0
         guard let delay = StreamRetry.delay(after: attempt) else {
             if let message, !message.isEmpty { lastError = message }
             return
         }
         retries[kind] = attempt + 1
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: delay)
-            guard let self, self.isRunning else { return }
+        stream.retry = Task { [weak self, weak stream] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, let stream, self.currentStream(kind) === stream else { return }
             self.reopen(kind)
         }
     }
@@ -346,64 +343,62 @@ final class CoreSession {
         }
     }
 
-    static func row(_ connection: LibboxConnection) -> ConnectionRow {
-        var chain: [String] = []
-        let iterator = connection.chain()
-        while let iterator, iterator.hasNext() { chain.append(iterator.next()) }
-        let path = connection.processInfo?.processPath ?? ""
-        return ConnectionRow(
-            id: connection.id_,
-            process: path.isEmpty ? "" : URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent,
-            destination: connection.displayDestination(),
-            rule: connection.rule,
-            outbound: connection.outbound,
-            chain: chain,
-            network: connection.network,
-            uplinkTotal: connection.uplinkTotal,
-            downlinkTotal: connection.downlinkTotal,
-            createdAt: Date(timeIntervalSince1970: TimeInterval(connection.createdAt) / 1000),
-            isClosed: connection.closedAt > 0,
-            uplink: connection.uplink,
-            downlink: connection.downlink,
-            outboundType: connection.outboundType
-        )
-    }
-
     // MARK: one command-client connection
 
-    /// gomobile objects are thread-safe Go handles but not marked Sendable.
-    struct StreamValue<T>: @unchecked Sendable { let value: T }
+    /// After creation this gomobile handle is used only on the lifecycle queue.
+    private struct ClientHandle: @unchecked Sendable { let value: LibboxCommandClient? }
 
     /// One command-client subscription. A core reload closes it from the
     /// other side; `onLost` lets the session reconnect.
-    private final class Stream {
-        private let client: LibboxCommandClient?
-        private let handler: Handler
+    @MainActor private final class Stream {
+        let handler: Handler
+        var lost = false
+        var retry: Task<Void, Never>?
+        var sampler: Task<Void, Never>?
+        private let client: ClientHandle
+        private let connect: DispatchWorkItem
+        // The Go dial is synchronous (with a bounded timeout). Closing while
+        // it starts must not run Disconnect *before* Connect and leak a stream.
+        private let lifecycle = DispatchQueue(label: "parallux.command-stream.lifecycle", qos: .utility)
 
         init(session: CoreSession, commands: [Int32], kind: StreamKind) {
-            handler = Handler(session: session, kind: kind)
+            let handler = Handler(session: session, kind: kind)
+            self.handler = handler
             let options = LibboxCommandClientOptions()
             for command in commands { options.addCommand(command) }
-            // Why 1 s: the design refreshes rates at most once per second.
+            // One UI sample per second, the same cadence as the traffic counters.
             options.statusInterval = Int64(NSEC_PER_SEC)
-            client = CommandTarget.client(handler, options)
-            let box = StreamValue(value: client)
-            let handler = self.handler
-            Task.detached {
+            let client = ClientHandle(value: CommandTarget.client(handler, options))
+            self.client = client
+            connect = DispatchWorkItem {
                 do {
-                    try box.value?.connect()
-                } catch {
-                    // A rejected XPC dial or a dead extension must be visible,
-                    // not an empty page under "connected".
-                    handler.disconnected(error.localizedDescription)
+                    guard let client = client.value else { throw CocoaError(.featureUnsupported) }
+                    try client.connect()
+                } catch { handler.disconnected(error.localizedDescription) }
+            }
+            lifecycle.async(execute: connect)
+            if handler.feed != nil {
+                sampler = Task.detached(priority: .utility) { [weak session] in
+                    while !Task.isCancelled {
+                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                        guard let data = handler.feed?.takeSnapshot(), !data.isEmpty else { continue }
+                        do {
+                            let rows = try ConnectionRow.decodeSnapshot(data)
+                            await session?.publish(rows, from: handler)
+                        } catch {
+                            handler.disconnected("无法读取连接列表")
+                            return
+                        }
+                    }
                 }
             }
         }
 
         func close() {
-            handler.closed = true
-            let box = StreamValue(value: client)
-            Task.detached { try? box.value?.disconnect() }
+            sampler?.cancel()
+            retry?.cancel()
+            connect.cancel()
+            lifecycle.async { [client] in try? client.value?.disconnect() }
         }
     }
 
@@ -412,16 +407,17 @@ final class CoreSession {
     private final class Handler: NSObject, LibboxCommandClientHandlerProtocol, @unchecked Sendable {
         weak var session: CoreSession?
         let kind: StreamKind
-        /// Set when the app closed the stream itself; its disconnect is not a loss.
-        nonisolated(unsafe) var closed = false
+        let feed: PxbridgeConnectionFeed?
         init(session: CoreSession, kind: StreamKind) {
             self.session = session
             self.kind = kind
+            feed = kind == .connections ? PxbridgeNewConnectionFeed() : nil
         }
 
         private func main(_ body: @escaping @MainActor (CoreSession) -> Void) {
             Task { @MainActor [weak session] in
-                if let session { body(session) }
+                guard let session, session.accepts(self) else { return }
+                body(session)
             }
         }
 
@@ -431,9 +427,7 @@ final class CoreSession {
         }
 
         func disconnected(_ message: String?) {
-            guard !closed else { return }
-            let kind = kind
-            main { $0.receive(lost: kind, message: message) }
+            main { $0.receiveLoss(from: self, message: message) }
         }
 
         func writeStatus(_ message: LibboxStatusMessage?) {
@@ -469,9 +463,9 @@ final class CoreSession {
         }
 
         func write(_ events: LibboxConnectionEvents?) {
-            guard let events else { return }
-            let box = StreamValue(value: events)
-            main { $0.receive(connectionEvents: box) }
+            // Synchronous on this subscription’s Go reader: keep every delta in
+            // wire order, without retaining Go handles in an unbounded Task queue.
+            feed?.apply(events)
         }
 
         func writeLogs(_ messageList: (any LibboxLogIteratorProtocol)?) {

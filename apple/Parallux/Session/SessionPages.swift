@@ -129,8 +129,7 @@ struct ConnectionsView: View {
                 Button("检查器", systemImage: "sidebar.trailing") { showInspector.toggle() }
             }
         }
-        .onAppear { session.retainConnections() }
-        .onDisappear { session.releaseConnections() }
+        .visibleStream(.connections, session: session)
     }
 }
 
@@ -235,8 +234,7 @@ struct LogsView: View {
                 Button("清除日志", systemImage: "trash") { session.clearLogs() }.help("清除日志")
             }
         }
-        .onAppear { session.retainLogs() }
-        .onDisappear { session.releaseLogs() }
+        .visibleStream(.logs, session: session)
     }
 }
 
