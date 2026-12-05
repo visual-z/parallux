@@ -67,7 +67,14 @@ public enum RouteMode {
 }
 
 /// One row of the connections table, copied out of libbox's Connection.
-public struct ConnectionRow: Identifiable, Equatable, Sendable {
+public struct ConnectionRow: Identifiable, Equatable, Decodable, Sendable {
+    /// A snapshot crosses the gomobile boundary once, not once per field.
+    public static func decodeSnapshot(_ data: Data) throws -> [Self] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        return try decoder.decode([Self].self, from: data)
+    }
+
     public var id: String
     public var process: String
     public var destination: String
