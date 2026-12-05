@@ -56,6 +56,10 @@ public enum DelayGrade: Equatable, Sendable {
 }
 
 public enum RouteMode {
+    public static func selection(_ current: String?, among modes: [String]) -> String? {
+        current ?? ""
+    }
+
     public static func title(_ mode: String) -> String {
         switch mode.lowercased() {
         case "rule": "规则"
