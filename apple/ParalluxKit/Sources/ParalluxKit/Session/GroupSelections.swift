@@ -36,23 +36,34 @@ public enum GroupSelections {
         }
     }
 
-    /// Reconciled against one complete group snapshot. The first group with a
-    /// tag wins if a malformed snapshot repeats it.
+    /// Reconciled against one non-empty, complete group snapshot; the app
+    /// skips the empty list the core sends for an instance that is not started
+    /// (direct profile, a double reload), so it never reaches here. The first
+    /// group with a tag wins if a malformed snapshot repeats it.
     public static func plan(_ remembered: [String: String], groups: [OutboundGroupModel]) -> Plan {
+        let all = remembered.sorted(by: { $0.key < $1.key }).map { Selection(group: $0.key, node: $0.value) }
         var byTag: [String: OutboundGroupModel] = [:]
         for group in groups where byTag[group.tag] == nil { byTag[group.tag] = group }
         var kept: [Selection] = []
         var activations: [Selection] = []
         var dropped: [Selection] = []
-        for (groupTag, nodeTag) in remembered.sorted(by: { $0.key < $1.key }) {
-            let selection = Selection(group: groupTag, node: nodeTag)
-            guard let group = byTag[groupTag], group.selectable,
-                  group.items.contains(where: { $0.tag == nodeTag }) else {
+        for selection in all {
+            guard let group = byTag[selection.group], group.selectable else {
+                dropped.append(selection)
+                continue
+            }
+            // A selector with no members cannot be a valid profile; treat it as
+            // an incomplete snapshot, keep the pick, and do not force it.
+            if group.items.isEmpty {
+                kept.append(selection)
+                continue
+            }
+            guard group.items.contains(where: { $0.tag == selection.node }) else {
                 dropped.append(selection)
                 continue
             }
             kept.append(selection)
-            if group.selected != nodeTag { activations.append(selection) }
+            if group.selected != selection.node { activations.append(selection) }
         }
         return Plan(kept: kept, activations: activations, dropped: dropped)
     }

@@ -183,9 +183,19 @@ private let reconciliationTags: Set<String> = ["proxy", "流媒体", "direct", "
         #expect(current.kept == [.init(group: "proxy", node: "US-1")])
         #expect(current.activations.isEmpty)
 
-        // The whole group list is gone (the new profile has no groups).
+        // The whole group list is gone (the new profile has no groups). The
+        // app skips the empty list the core sends while an instance is not
+        // started, so this path only sees a profile that really lost its groups.
         let empty = GroupSelections.plan(["proxy": "US-1"], groups: [])
         #expect(empty.kept.isEmpty)
         #expect(empty.dropped == [.init(group: "proxy", node: "US-1")])
+
+        // A group present with no members is likewise incomplete; keep the
+        // pick instead of forgetting it, but never force it.
+        let incomplete = GroupSelections.plan(["proxy": "US-1"],
+                                              groups: [group("proxy", "selector", selected: "", [])])
+        #expect(incomplete.kept == [.init(group: "proxy", node: "US-1")])
+        #expect(incomplete.activations.isEmpty)
+        #expect(incomplete.dropped.isEmpty)
     }
 }
