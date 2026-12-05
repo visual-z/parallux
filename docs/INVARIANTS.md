@@ -31,6 +31,8 @@
 | INV-21 | 线路通知对任意健康时间线：每条线路按「掉线、恢复、掉线…」交替；掉线宣布时另有健康线路；宣布的状态此前整个 `LinkAlerts.hold` 内都没变；单线路从不通知 | property（固定种子，300 条时间线）| `randomTimelinesOnlyAnnounceLastingChangesWithAFallback` |
 | INV-22 | 每个按需流消费者恰在页面已挂载且窗口可见时持有一份订阅，重复回调不增减、卸载后晚到的可见性通知不重开 | property（两页独立、穷举状态对） | `connectionDemandBalancesAcrossVisibilityAndMountChanges` |
 | INV-23 | 路由菜单的选中值是内核选项之一且非空，否则没有选中项（不代选） | property（选项子集 × 当前值） | `routeSelectionIsAnOfferedNonemptyModeOrNothing` |
+| INV-24 | 覆盖层以「动作 + 规范化匹配条件 + 同条件中的第 n 条」为身份；配置重排、插入或出现重复条件后，覆盖仍只落到身份相同的那一条规则，规则消失则整条覆盖删除 | property + 样例 | `overridesFollowTheirRuleWhenTheSubscriptionReordersRules`、`duplicateIdenticalRulesKeepTheirOwnOverride` |
+| INV-25 | 分组选择以配置 id、组 tag、成员 tag 为身份；成员或组不在新快照里就删除该条选择，绝不迁移到另一个 tag | property + 样例 | `groupSelectionsAreRestoredOrDroppedAgainstTheNewGroups` |
 
 ## 写法提示
 

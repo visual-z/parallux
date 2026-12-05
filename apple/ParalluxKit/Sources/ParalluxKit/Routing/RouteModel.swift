@@ -11,6 +11,9 @@ public struct RouteRule: Equatable, Identifiable, Sendable {
     /// The outbound tag for route actions; nil for sniff, hijack-dns, reject…
     public var outbound: String?
     public var action: String
+    /// Stable identity across subscription updates: the action plus the match
+    /// condition, with the outbound removed (fix-profile-refresh-routing).
+    public var identity: String
     public var id: Int { index }
 
     /// What to show under the name: the match key, or every condition item
@@ -24,12 +27,27 @@ public struct RouteRule: Equatable, Identifiable, Sendable {
         return parts.isEmpty ? "规则 \(index + 1)" : parts.joined(separator: " ")
     }
 
-    public init(index: Int, condition: String, items: [String: [String]], outbound: String?, action: String) {
+    public init(index: Int, condition: String, items: [String: [String]], outbound: String?, action: String,
+                identity: String? = nil) {
         self.index = index
         self.condition = condition
         self.items = items
         self.outbound = outbound
         self.action = action
+        self.identity = identity ?? "\(action)|\(condition)"
+    }
+
+    /// Canonical form of a raw rule without its outbound: same action and same
+    /// match condition gives the same identity, whatever the field order.
+    static func identity(of rule: [String: Any], action: String) -> String {
+        var match = rule
+        match.removeValue(forKey: "outbound")
+        match.removeValue(forKey: "action")
+        guard let data = try? JSONSerialization.data(withJSONObject: ["action": action, "match": match],
+                                                     options: [.sortedKeys]) else {
+            return "\(action)|"
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 }
 
@@ -59,7 +77,8 @@ public struct RouteProfile: Equatable, Sendable {
             }
             let outbound = action == "route" ? rule["outbound"] as? String : nil
             let condition = index < summaries.count ? summaries[index].matchKey : ""
-            return RouteRule(index: index, condition: condition, items: items, outbound: outbound, action: action)
+            return RouteRule(index: index, condition: condition, items: items, outbound: outbound, action: action,
+                             identity: RouteRule.identity(of: rule, action: action))
         }
         return RouteProfile(rules: rules, final: route["final"] as? String)
     }
