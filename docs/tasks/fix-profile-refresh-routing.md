@@ -1,9 +1,9 @@
 ---
 type: fix
-status: doing
+status: awaiting-author
 weight: full
 created: 2026-12-05
-baseline: 8b65758e0a76 (gate: test 625p/0f, swift-test 184p/0f)
+baseline: d4915eaf4cc0 (gate: test 633p/0f, swift-test 223p/0f)
 ---
 
 # 刷新订阅后，路由页与运行中的内核都换成新配置，覆写与选中的节点按名称保留
@@ -98,10 +98,7 @@ RED(swift): 9aa1b0d groupSelectionsAreRestoredOrDroppedAgainstTheNewGroups  # D6
 
 - RED 时的失败原文（代表，全部六条见 `keel verify-red` 回执）：D1 `Expectation failed: result.applied == [4]`；D3 `Expectation failed: kept.clearedTargets.map(\.name) == ["视频"]`；D5 `Expectation failed: reconciled.dropped.isEmpty`；D6 `Expectation failed: plan.activations == [...]`。
 - 竞品依据是官方手册与源码行为，不是拷贝：Surge 手册原文、mihomo `selector.go` 的 `ForceSet`/`selectedProxy`、Clash Verge Rev 的 `selected_nodes.rs` 对账规则、sing-box fork 的 `StartOrReloadService` 与 `selector.go`。
-GATE: 5ab6cd07bfb1+dirty ok tree:d165ecdbae16 build=0 vet=0 test=0[625p/0f] fmt=0 swift-test=0[190p/0f] apple-build=0 server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-05)
-GATE: 4057c0fcfd65+dirty ok tree:f82808ad2d1f build=0 vet=0 test=0[625p/0f] fmt=0 swift-test=0[190p/0f] apple-build=0 server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-06)
-GATE: d903cdfa0a32+dirty ok tree:ca8cf0bf8628 build=0 vet=0 test=0[625p/0f] fmt=0 swift-test=0[190p/0f] apple-build=0 server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-06)
-GATE: 62f83cb0c4e6+dirty ok tree:c5cfaa22e8ff build=0 vet=0 test=0[625p/0f] fmt=0 swift-test=0[190p/0f] apple-build=0 server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-06)
+GATE: f16f55c333f7+dirty ok tree:83d452c98dc0 build=0 vet=0 test=0[633p/0f] fmt=0 swift-test=0[229p/0f] apple-build=0[2p/0f] server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-06)
 
 ## 修订
 
