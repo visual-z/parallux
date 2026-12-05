@@ -159,6 +159,9 @@ final class AppModel {
         guard let selected = profiles.store.selected else { return }
         let content: String
         do { content = try await profiles.content(of: selected) } catch { return }
+        // A switch during the read has its own connect; do not reload the old
+        // profile's content with the new profile's overrides.
+        guard profiles.store.selected?.id == selected.id else { return }
         // Align saved overrides with the new rules even while disconnected:
         // the next connect must not rewrite a rule that no longer exists.
         reconcileRouteOverrides(content: content, profileID: selected.id)

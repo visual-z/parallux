@@ -98,6 +98,7 @@ RED(swift): 9aa1b0d groupSelectionsAreRestoredOrDroppedAgainstTheNewGroups  # D6
 
 - RED 时的失败原文（代表，全部六条见 `keel verify-red` 回执）：D1 `Expectation failed: result.applied == [4]`；D3 `Expectation failed: kept.clearedTargets.map(\.name) == ["视频"]`；D5 `Expectation failed: reconciled.dropped.isEmpty`；D6 `Expectation failed: plan.activations == [...]`。
 - 竞品依据是官方手册与源码行为，不是拷贝：Surge 手册原文、mihomo `selector.go` 的 `ForceSet`/`selectedProxy`、Clash Verge Rev 的 `selected_nodes.rs` 对账规则、sing-box fork 的 `StartOrReloadService` 与 `selector.go`。
+GATE: 5ab6cd07bfb1+dirty ok tree:d165ecdbae16 build=0 vet=0 test=0[625p/0f] fmt=0 swift-test=0[190p/0f] apple-build=0 server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-05)
 
 ## 修订
 
