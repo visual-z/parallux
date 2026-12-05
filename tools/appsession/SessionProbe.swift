@@ -19,6 +19,10 @@ import ParalluxKit
         if address == "--check-load" { return }
         guard address.hasPrefix("127.0.0.1:"), UInt16(address.dropFirst("127.0.0.1:".count)) != nil else { throw Failure.wrongAddress }
         CommandTarget.set(.init(server: .init(name: "fixture", address: address), secret: ""))
+        if CommandLine.arguments.dropFirst().first == "--command-lifetime" {
+            try await checkCommandLifetime()
+            return
+        }
         let session = CoreSession()
         func waitForSnapshot(_ generation: Int) async throws {
             // One UI sample per second; allow several ticks on a busy builder.
@@ -52,5 +56,38 @@ import ParalluxKit
         session.start()
         try await waitForSnapshot(3)
         session.releaseConnections(); session.stop()
+    }
+
+    @MainActor private static func checkCommandLifetime() async throws {
+        enum Check: Error { case noResult, stun, quality, speed }
+        // A terminal result has to be delivered to the real model, not just sent on the wire.
+        func until(_ ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(4)
+            while !ready() {
+                guard ContinuousClock.now < deadline else { throw Check.noResult }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        let session = CoreSession()
+        session.loadDeprecatedNotes()
+        try await until { session.deprecatedNotes.count == 1 }
+        session.closeAllConnections()
+        try await until { session.actionError != nil }
+
+        let tools = NetworkToolsRunner()
+        tools.runSTUN(outbound: "fixture")
+        try await until { tools.running == nil }
+        guard tools.stun?.latencyMs == 19, tools.error == nil else { throw Check.stun }
+        tools.runQuality(outbound: "fixture")
+        try await until { tools.running == nil }
+        guard tools.quality == nil, tools.error?.contains("fixture result") == true else { throw Check.quality }
+        guard await SpeedTestRunner.measure(outbound: "fixture") == 80 else { throw Check.speed }
+
+        // The server holds this final request open while checking all other connections.
+        try await Task.detached {
+            let checkpoint = try CommandTarget.standalone()
+            defer { try? checkpoint.disconnect() }
+            try checkpoint.selectOutbound("checkpoint", outboundTag: "fixture")
+        }.value
     }
 }
