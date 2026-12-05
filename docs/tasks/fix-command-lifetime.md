@@ -1,6 +1,6 @@
 ---
 type: fix
-status: doing
+status: awaiting-author
 weight: full
 created: 2026-12-06
 baseline: 5ccfb79b7da7
@@ -48,10 +48,15 @@ keel gate --record docs/tasks/fix-command-lifetime.md
 
 ## 证据
 
-RED 使用同一测试运行冻结的生产代码，按传输连接而非 RPC 个数判断。
+RED(session): 2069cf4 -run ^TestCommandTransportsCloseBeforeTheBuiltAppExits$  # D1
+
+冻结版本在五个动作后由服务端返回 `5 completed command transports still open`。RED 使用同一测试运行冻结的生产代码，按传输连接而非 RPC 个数判断。
+
+改后在同一检查 RPC 处五个操作均已到达终态，只剩检查调用本身的一条连接，即已完成操作残留 0 条。检查先于 App 子进程退出，未连接真实诊断目标。
+GATE: 2069cf4b2713+dirty ok tree:dffb73aa16e9 build=0 vet=0 test=0[633p/0f] fmt=0 swift-test=0[223p/0f] apple-build=0[2p/0f] server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-06)
 
 ## 交接
 
-- 做了什么：增加真实对端的连接生命周期检查。
-- 卡在哪：待对拍与修复。
-- 下一步：重跑原检查与全 gate。
+- 做了什么：一次性同步调用退出作用域即断连；普通与逐线路测速共用同一测量实现，流在第一次终态回调或启动错误时归还连接。
+- 卡在哪：没有改动本机已安装的 App 或隧道，D3 仍需签名版与真实目标。
+- 下一步：按 D3 复验控制命令与诊断工具，核对结果与再次操作。

@@ -1,5 +1,4 @@
 import Foundation
-import Libbox
 import Observation
 import ParalluxKit
 
@@ -33,43 +32,10 @@ final class SpeedTestRunner {
     /// Bytes per second, or nil when the test fails.
     nonisolated static func measure(outbound: String) async -> Int64? {
         await withCheckedContinuation { continuation in
-            let handler = Handler { continuation.resume(returning: $0) }
-            Task.detached {
-                guard let client = try? CommandTarget.standalone() else {
-                    handler.finish(nil)
-                    return
-                }
-                do {
-                    let session = try client.startNetworkQualityTest(LibboxNetworkQualityDefaultConfigURL, outboundTag: outbound,
-                                                                     serial: true, maxRuntimeSeconds: secondsPerPath, http3: false, handler: handler)
-                    handler.session = session
-                } catch {
-                    handler.finish(nil)
-                }
+            NetworkMeasurement.quality(outbound: outbound, serial: true, seconds: secondsPerPath) { result, _ in
+                // Network quality reports bits/s; SpeedTest shows bytes/s.
+                continuation.resume(returning: result.map { $0.download / 8 })
             }
-        }
-    }
-
-    private final class Handler: NSObject, LibboxNetworkQualityTestHandlerProtocol, @unchecked Sendable {
-        private let lock = NSLock()
-        private var done: ((Int64?) -> Void)?
-        var session: LibboxNetworkQualityTestSession?
-
-        init(_ done: @escaping (Int64?) -> Void) { self.done = done }
-
-        func finish(_ value: Int64?) {
-            lock.lock()
-            let callback = done
-            done = nil
-            lock.unlock()
-            callback?(value)
-        }
-
-        func onError(_ message: String?) { finish(nil) }
-        func onProgress(_ progress: LibboxNetworkQualityProgress?) {}
-        // Capacity is bits per second (sing-box common/networkquality FormatBitrate).
-        func onResult(_ result: LibboxNetworkQualityResult?) {
-            finish(result.map { $0.downloadCapacity / 8 })
         }
     }
 }

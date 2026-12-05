@@ -222,10 +222,12 @@ final class CoreSession {
 
     func loadDeprecatedNotes() {
         Task.detached { [weak self] in
-            var notes: [String] = []
-            if let client = try? CommandTarget.standalone(), let iterator = try? client.getDeprecatedNotes() {
+            let notes = (try? CommandTarget.withStandalone { client -> [String] in
+                var notes: [String] = []
+                let iterator = try client.getDeprecatedNotes()
                 while iterator.hasNext(), let note = iterator.next() { notes.append(note.message()) }
-            }
+                return notes
+            }) ?? []
             await MainActor.run { self?.deprecatedNotes = notes }
         }
     }
@@ -234,8 +236,7 @@ final class CoreSession {
         Task.detached { [weak self] in
             var failed = false
             do {
-                let client = try CommandTarget.standalone()
-                try action(client)
+                try CommandTarget.withStandalone(action)
             } catch {
                 failed = true
             }

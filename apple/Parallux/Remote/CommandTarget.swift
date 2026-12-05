@@ -41,6 +41,14 @@ enum CommandTarget {
         return client
     }
 
+    /// Synchronous calls own the transport through the last call, on success and error.
+    /// A remote standalone libbox client does not auto-close like its local counterpart.
+    static func withStandalone<T>(_ operation: (LibboxCommandClient) throws -> T) throws -> T {
+        let client = try standalone()
+        defer { try? client.disconnect() }
+        return try operation(client)
+    }
+
     /// Reachability: GetStartedAt answers.
     static func probe(_ remote: Remote) -> Bool {
         var error: NSError?
