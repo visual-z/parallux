@@ -77,11 +77,7 @@ struct FlowDiagram: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
-    @State private var motion = FlowMotion()
-    @State private var windowIsVisible = true
-    /// True for FlowEase.duration after the rates changed: the only time the
-    /// bands and nodes need redrawing.
-    @State private var isEasing = false
+    @State private var windowIsVisible = false
 
     /// Seconds between frames. Why 1/60: the dots travel 80–140 pt a second,
     /// so 30 fps moved them 3–5 pt a frame (more than their own size) and
@@ -89,9 +85,6 @@ struct FlowDiagram: View {
     /// the cost grows with the rate (Metal layer, 900 dots: 60 fps 3.2%,
     /// 120 fps 4.8% of a core).
     static let frameInterval = 1.0 / 60
-
-    /// PLAN §5: the animation costs nothing while nobody can see it.
-    private var animates: Bool { !reduceMotion && windowIsVisible }
 
     var body: some View {
         GeometryReader { proxy in
@@ -103,9 +96,9 @@ struct FlowDiagram: View {
                 // Everything that moves is one GPU layer (FlowLayer); SwiftUI
                 // adds the labels on top, placed for the new sample at once.
                 if FlowPipeline.shared != nil {
-                    FlowLayer(motion: motion, input: .init(
+                    FlowLayer(input: .init(
                         target: target, metrics: metrics, linkColors: links.map(\.color), dimmedLinks: links.map(\.isDimmed),
-                        exitColors: exits.map(\.color), ruleColors: rules.map(\.color), easing: animates && isEasing, isVisible: windowIsVisible, reduceMotion: reduceMotion,
+                        exitColors: exits.map(\.color), ruleColors: rules.map(\.color), isVisible: windowIsVisible, reduceMotion: reduceMotion,
                         dotSide: isCompact ? 1.6 : 2, isDark: scheme == .dark))
                         // An NSView would otherwise take the clicks meant for the panel's strip button.
                         .allowsHitTesting(false)
@@ -116,14 +109,6 @@ struct FlowDiagram: View {
                     }
                 }
                 if !isCompact { labels(metrics, target: target) }
-            }
-            // A new sample starts an ease; when it is over the layer stops redrawing the bands.
-            .task(id: target) {
-                isEasing = true
-                do {
-                    try await Task.sleep(for: .seconds(FlowEase.duration))
-                    isEasing = false
-                } catch {}  // superseded by a newer sample, which keeps it on
             }
         }
         .background(WindowVisibility(isVisible: $windowIsVisible))
@@ -299,9 +284,8 @@ struct FlowDiagram: View {
 }
 
 /// What moves between frames: the rates as currently drawn (FlowEase) and the
-/// particles (FlowParticles). A class held in @State: FlowLayer advances it
-/// while drawing, which must not invalidate the view. Main thread only (the
-/// layer's display link fires on the main run loop).
+/// particles (FlowParticles). Owned by the renderer: advancing a frame is
+/// not a SwiftUI state change. The display link fires on the main run loop.
 final class FlowMotion {
     /// What the diagram should show once it has settled. Rates are only
     /// compared within a side (widths are shares); the ids say which node a
@@ -341,8 +325,8 @@ final class FlowMotion {
     private var linkEase = FlowEase()
     private var exitEase = FlowEase()
     private var particleModel = FlowParticles()
-    private var easedAt: Date?
-    private var steppedAt: Date?
+    private var easedAt: TimeInterval?
+    private var steppedAt: TimeInterval?
     private var generator = SystemRandomNumberGenerator()
 
     /// The settled layout last computed, and what it was computed for: between
@@ -363,17 +347,17 @@ final class FlowMotion {
         ids = newIDs
     }
 
-    /// The layout to draw at `date`; time only moves forward.
-    func layout(at date: Date, target: Target, metrics: FlowDiagram.Metrics, easing: Bool) -> SankeyLayout {
+    /// The layout to draw at `time`; time only moves forward.
+    func layout(at time: TimeInterval, target: Target, metrics: FlowDiagram.Metrics, easing: Bool) -> SankeyLayout {
         retarget(&linkEase, ids: &linkIDs, to: target.links, target.linkIDs)
         retarget(&exitEase, ids: &exitIDs, to: target.exits, target.exitIDs)
         retarget(&flowEase, ids: &flowIDs, to: target.flowRates, target.flowIDs)
         if easing {
-            let dt = max(0, easedAt.map { date.timeIntervalSince($0) } ?? 0)
+            let dt = max(0, easedAt.map { time - $0 } ?? 0)
             linkEase.advance(by: dt)
             exitEase.advance(by: dt)
             flowEase.advance(by: dt)
-            easedAt = max(date, easedAt ?? date)
+            easedAt = max(time, easedAt ?? time)
         } else {
             // Not animating (or the ease is over): draw the sample itself.
             linkEase.finish()
@@ -388,12 +372,12 @@ final class FlowMotion {
         return layout
     }
 
-    /// The particles at `date`, on the layout drawn at that moment.
-    func particles(at date: Date, target: Target, metrics: FlowDiagram.Metrics, easing: Bool) -> Frame {
-        let layout = layout(at: date, target: target, metrics: metrics, easing: easing)
+    /// The particles at `time`, on the layout drawn at that moment.
+    func particles(at time: TimeInterval, target: Target, metrics: FlowDiagram.Metrics, easing: Bool) -> Frame {
+        let layout = layout(at: time, target: target, metrics: metrics, easing: easing)
         // A long gap (the layer was gone while idle) is clamped inside step(by:).
-        let dt = max(0, steppedAt.map { date.timeIntervalSince($0) } ?? 0)
-        steppedAt = max(date, steppedAt ?? date)
+        let dt = max(0, steppedAt.map { time - $0 } ?? 0)
+        steppedAt = max(time, steppedAt ?? time)
         particleModel.step(by: dt, bands: layout.bands, intensity: target.intensity, using: &generator)
         return Frame(layout: layout, particles: particleModel.particles)
     }

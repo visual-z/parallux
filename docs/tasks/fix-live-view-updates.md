@@ -1,6 +1,6 @@
 ---
 type: fix
-status: doing
+status: awaiting-author
 weight: full
 created: 2026-12-06
 baseline: 422f05bfe755
@@ -57,10 +57,17 @@ keel gate --record docs/tasks/fix-live-view-updates.md
 
 ## 证据
 
+RED(swift): e9d6a3b routeSelectionIsAnOfferedNonemptyModeOrNothing  # D1
+RED(swift): e9d6a3b theDisplayLinkSettlesWithoutAnotherViewUpdate  # D2
+RED(swift): e9d6a3b disablingMotionDiscardsTheOldEase  # D3
+
 基线：Go 633，Swift 220。冻结点保留面板的空字符串选择和只在输入变化时更新的缓动标记。
+
+`verify-red`：冻结点三个选中的测试各失败一个，工作树各通过一个。在独立进程里链接本次未签名构建的 `Parallux.debug.dylib`，未启动 App 或 command client：实际 RouteModeMenu 从无选项到预览数据有宽度；Metal 纹理闲置、活跃、重新闲置时非透明像素分别为 132、11680、132，显示链接在末次缓动到期、隐藏、减弱动态时均停止。离屏验证不代替签名版交互验收。
+GATE: e9d6a3b14cb3+dirty ok tree:04a962bd2e3b build=0 vet=0 test=0[633p/0f] fmt=0 swift-test=0[223p/0f] apple-build=0 server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-06)
 
 ## 交接
 
-- 做了什么：冻结两类运行时告警的行为判据。
-- 卡在哪：待接入菜单与显示链接。
-- 下一步：验证 RED 后处理实际渲染路径。
+- 做了什么：面板复用模式菜单；无效选择既不标记也不下发。缓动的起止由协调器在显示链接上判断，不再按样本创建 SwiftUI 任务。
+- 卡在哪：D4 仍需签名版与真实流量；未重新启动、安装或替换用户 App。
+- 下一步：在真实面板与概览做 D4，按进程镜像区分新旧版本的日志。

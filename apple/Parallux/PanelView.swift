@@ -166,11 +166,11 @@ private struct PanelHome: View {
     @ViewBuilder private var exit: some View {
         let session = app.session
         PanelRow(title: "路由") {
-            Picker("路由模式", selection: Binding(get: { session.routeMode ?? "" }, set: { session.setRouteMode($0) })) {
-                ForEach(session.routeModes, id: \.self) { Text(RouteMode.title($0)).tag($0) }
+            if session.routeModes.isEmpty {
+                Text("—").foregroundStyle(.secondary)
+            } else {
+                RouteModeMenu().fixedSize()
             }
-            .labelsHidden().pickerStyle(.menu).fixedSize()
-            .disabled(session.routeModes.isEmpty)
         }
         PanelRow(title: "节点") {
             NavigationLink(value: PanelRoute.nodes) {

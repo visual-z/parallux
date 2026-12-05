@@ -200,7 +200,9 @@ final class CoreSession {
         }, then: { [weak self] in self?.testing.subtract(pending) })
     }
 
-    func setRouteMode(_ mode: String) {
+    func setRouteMode(_ requested: String) {
+        // A menu can stay open across a core reload.
+        guard let mode = RouteMode.selection(requested, among: routeModes) else { return }
         routeMode = mode
         perform(.setRouteMode) { try $0.setClashMode(mode) }
     }
@@ -268,7 +270,7 @@ final class CoreSession {
     fileprivate func receive(groups: [OutboundGroupModel]) { self.groups = groups }
 
     fileprivate func receive(routeModes: [String], current: String) {
-        self.routeModes = routeModes
+        self.routeModes = routeModes.filter { !$0.isEmpty }
         routeMode = current
     }
 

@@ -12,17 +12,19 @@ struct NotConnectedView: View {
     }
 }
 
-/// Route-mode menu shared by the toolbar of several pages ("路由：规则").
+/// The panel and the routing toolbar show the same core choices. No selection
+/// binding: the menu may have zero choices or no current choice yet.
 struct RouteModeMenu: View {
     @Environment(CoreSession.self) private var session
     var body: some View {
         if !session.routeModes.isEmpty {
-            Menu(RouteMode.title(session.routeMode ?? "")) {
+            let selected = RouteMode.selection(session.routeMode, among: session.routeModes)
+            Menu(selected.map(RouteMode.title) ?? "未选择") {
                 ForEach(session.routeModes, id: \.self) { mode in
                     Button {
                         session.setRouteMode(mode)
                     } label: {
-                        if mode == session.routeMode {
+                        if mode == selected {
                             Label(RouteMode.title(mode), systemImage: "checkmark")
                         } else {
                             Text(RouteMode.title(mode))

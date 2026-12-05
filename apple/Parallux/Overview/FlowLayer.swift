@@ -32,8 +32,6 @@ struct FlowLayer: NSViewRepresentable {
         var exitColors: [Color]
         /// One per rule (three columns).
         var ruleColors: [Color] = []
-        /// The rates changed less than FlowEase.duration ago.
-        var easing: Bool
         var isVisible: Bool
         var reduceMotion: Bool
         /// Points.
@@ -41,15 +39,14 @@ struct FlowLayer: NSViewRepresentable {
         var isDark: Bool
     }
 
-    let motion: FlowMotion
     let input: Input
 
-    func makeCoordinator() -> Renderer { Renderer(motion: motion) }
+    func makeCoordinator() -> Renderer { Renderer() }
 
     func makeNSView(context: Context) -> FlowLayerView {
         let view = FlowLayerView()
         let renderer = context.coordinator
-        view.onFrame = { [weak renderer] view in renderer?.draw(in: view, animated: true) }
+        view.onFrame = { [weak renderer] view in renderer?.tick(view) }
         view.onStale = { [weak renderer] view in renderer?.redrawIfIdle(view) }
         return view
     }
@@ -65,7 +62,8 @@ struct FlowLayer: NSViewRepresentable {
     /// Turns the input into vertices once per frame.
     @MainActor
     final class Renderer {
-        private let motion: FlowMotion
+        private let motion = FlowMotion()
+        private var schedule = FlowFrameSchedule()
         private var input: Input?
         private var palette = Palette()
         /// Why 3: a buffer handed to the GPU may still be read while the next
@@ -81,9 +79,10 @@ struct FlowLayer: NSViewRepresentable {
         private var multisample: MTLTexture?
         private var waitingForPipeline = false
 
-        init(motion: FlowMotion) { self.motion = motion }
-
         func update(_ input: Input, view: FlowLayerView) {
+            let time = CACurrentMediaTime()
+            schedule.update(sampleChanged: self.input?.target != input.target, hasTraffic: input.target.hasTraffic,
+                            allowsMotion: input.isVisible && !input.reduceMotion, at: time)
             self.input = input
             // Resolved here, when the inputs change, not on every frame.
             view.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -92,14 +91,27 @@ struct FlowLayer: NSViewRepresentable {
                                   bandOpacity: Float(FlowPalette.bandOpacity(input.isDark ? .dark : .light)))
             }
             meshKey = nil
-            let moving = input.isVisible && !input.reduceMotion && (input.target.hasTraffic || input.easing)
+            let moving = schedule.phase(at: time) != .still
             view.setRunning(moving)
             if !moving { redrawIfIdle(view) }
         }
 
+        /// A sample can stop moving without another call from SwiftUI. Stop
+        /// before acquiring a drawable, even if the view currently has no size.
+        func tick(_ view: FlowLayerView) {
+            let time = CACurrentMediaTime()
+            let phase = schedule.phase(at: time)
+            if phase == .still {
+                view.setRunning(false)
+                redrawIfIdle(view)
+            } else {
+                draw(in: view, at: time, phase: phase)
+            }
+        }
+
         /// One frame of the picture as it stands: the input changed, or the view was resized, while nothing moves.
         func redrawIfIdle(_ view: FlowLayerView) {
-            guard let input, input.isVisible, !view.isRunning else { return }
+            guard let input, input.isVisible, view.window != nil, !view.isRunning else { return }
             guard isReady else {
                 // The shaders are still compiling (first diagram of the process): draw when they are done.
                 guard !waitingForPipeline else { return }
@@ -110,29 +122,29 @@ struct FlowLayer: NSViewRepresentable {
                 }
                 return
             }
-            draw(in: view, animated: false)
+            draw(in: view, at: CACurrentMediaTime(), phase: .still)
         }
 
         /// One frame onto the screen.
-        func draw(in view: FlowLayerView, animated: Bool) {
+        private func draw(in view: FlowLayerView, at time: TimeInterval, phase: FlowFrameSchedule.Phase) {
             view.resize()
             guard view.bounds.width >= 1, view.bounds.height >= 1, isReady,
                   // Asked last: a drawable taken and not presented wastes one of the layer's three.
                   let drawable = view.metalLayer.nextDrawable(),
-                  let commands = render(to: drawable.texture, size: view.bounds.size, scale: view.metalLayer.contentsScale, at: Date(), animated: animated) else { return }
+                  let commands = render(to: drawable.texture, size: view.bounds.size, scale: view.metalLayer.contentsScale, at: time, phase: phase) else { return }
             commands.present(drawable)
             commands.commit()
         }
 
         private var isReady: Bool { input != nil && FlowPipeline.shared?.fill != nil }
 
-        /// Encodes the diagram at `date` into `texture` (`size` in points) and
+        /// Encodes the diagram at `time` into `texture` (`size` in points) and
         /// returns the command buffer for the caller to present or wait on and
         /// commit; nil while there is nothing to draw with. Separate from
-        /// `draw(in:animated:)` so the picture can be produced, and checked,
-        /// without a screen. `animated` false draws the settled picture
+        /// `draw(in:at:phase:)` so the picture can be produced, and checked,
+        /// without a screen. The still phase draws the settled picture
         /// without dots (reduced motion, or nothing moving).
-        func render(to texture: MTLTexture, size: CGSize, scale: CGFloat, at date: Date, animated: Bool) -> MTLCommandBuffer? {
+        func render(to texture: MTLTexture, size: CGSize, scale: CGFloat, at time: TimeInterval, phase: FlowFrameSchedule.Phase) -> MTLCommandBuffer? {
             guard let input, let pipeline = FlowPipeline.shared, let fill = pipeline.fill,
                   let dotState = input.isDark ? pipeline.additiveDots : pipeline.fill else { return nil }
             if dotBuffers.isEmpty {
@@ -144,12 +156,12 @@ struct FlowLayer: NSViewRepresentable {
             let m = input.metrics
             let layout: SankeyLayout
             var particles: [FlowParticles.Particle] = []
-            if animated {
-                let current = motion.particles(at: date, target: input.target, metrics: m, easing: input.easing)
+            if phase != .still {
+                let current = motion.particles(at: time, target: input.target, metrics: m, easing: phase == .easing)
                 layout = current.layout
                 particles = current.particles
             } else {
-                layout = motion.layout(at: date, target: input.target, metrics: m, easing: false)
+                layout = motion.layout(at: time, target: input.target, metrics: m, easing: false)
             }
 
             // Bands and nodes: only when the layout moved (an ease), not on every frame.

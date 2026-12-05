@@ -29,6 +29,8 @@
 | INV-19 | 隧道 XPC 连接的配置（接口、处理器）只在 `NSXPCLinkTransport.init` 里、resume 之前设一次；之后任何调用、任何并发都只发消息，连接上的接口始终是 resume 时那一个 | 样例 + 并发压力（8 线程 × 500 次） | `aKeptConnectionKeepsTheInterfaceItWasResumedWithAcrossEveryCall`、`concurrentCallsOverOneKeptConnectionAllGetTheirReply` |
 | INV-20 | 对扩展的每个请求恰好结束一次：回复、连接错误、超时、取消四者先到者生效，其余被丢弃；晚到的命令 socket 描述符被关闭；等待时不占协作线程池的线程（libbox 的同步拨号除外） | 样例 + 并发压力（4 × 核数个同时超时） | `aSilentExtensionTimesOutEveryCallTogetherInsteadOfInWaves`、`cancellingACallReturnsAtOnce`、`aCommandSocketHandedOverXPCCarriesBytes` |
 | INV-21 | 线路通知对任意健康时间线：每条线路按「掉线、恢复、掉线…」交替；掉线宣布时另有健康线路；宣布的状态此前整个 `LinkAlerts.hold` 内都没变；单线路从不通知 | property（固定种子，300 条时间线）| `randomTimelinesOnlyAnnounceLastingChangesWithAFallback` |
+| INV-22 | 每个按需流消费者恰在页面已挂载且窗口可见时持有一份订阅，重复回调不增减、卸载后晚到的可见性通知不重开 | property（两页独立、穷举状态对） | `connectionDemandBalancesAcrossVisibilityAndMountChanges` |
+| INV-23 | 路由菜单的选中值是内核选项之一且非空，否则没有选中项（不代选） | property（选项子集 × 当前值） | `routeSelectionIsAnOfferedNonemptyModeOrNothing` |
 
 ## 写法提示
 
@@ -36,4 +38,3 @@
 - **多实现对同一份规约：** 多条路径（快速路径、回退路径、增量路径）都去对照一个参考函数，而不是两两互相比较。
 - **状态机：** 每个事件交错下，「一个请求只被结算一次」；用穷举或模型检查覆盖小规模的全部交错。
 - **脱敏：** 任意输入下，落盘的字节里都找不到金丝雀秘密。
-| INV-22 | 每个按需流消费者恰在页面已挂载且窗口可见时持有一份订阅，重复回调不增减、卸载后晚到的可见性通知不重开 | property（两页独立、穷举状态对） | `connectionDemandBalancesAcrossVisibilityAndMountChanges` |

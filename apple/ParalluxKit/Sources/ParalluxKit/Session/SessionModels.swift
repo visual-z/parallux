@@ -56,8 +56,11 @@ public enum DelayGrade: Equatable, Sendable {
 }
 
 public enum RouteMode {
+    /// List and current mode come from the core. During connection or reload
+    /// there need not be a selection yet; never guess one on its behalf.
     public static func selection(_ current: String?, among modes: [String]) -> String? {
-        current ?? ""
+        guard let current, !current.isEmpty, modes.contains(current) else { return nil }
+        return current
     }
 
     public static func title(_ mode: String) -> String {
