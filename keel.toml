@@ -1,7 +1,7 @@
 # keel configuration for Parallux: a Go core (sing-box + aggregation) and a
 # Swift app with a packet tunnel system extension. Steps run in order.
 [keel]
-version = "1.4.1"   # the keel release this repository is checked with
+version = "1.5.0"   # the keel release this repository is checked with
 
 [project]
 name = "parallux"
