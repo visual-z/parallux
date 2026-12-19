@@ -60,34 +60,43 @@ final class TunnelController {
     /// `.awaitingApproval`; `install(thenConnect:)` keeps going once the user
     /// switches it on in System Settings.
     func install() async {
-        switch await installer.activate() {
-        case .awaitingApproval:
-            phase = .awaitingApproval
-        case .activated:
-            await saveConfiguration()
-        case .needsReboot:
-            phase = .failed("需要重新启动 Mac 以完成安装")
-        case .failed:
-            phase = .failed(installer.lastError ?? "安装失败")
-        case .idle, .requesting:
-            break
+        await finishInstallation(await installer.activate())
+    }
+
+    func completeApproval() async -> Bool {
+        await finishInstallation(await installer.waitForCompletion())
+        return phase == .ready
+    }
+
+    private func finishInstallation(_ result: ActivationMachine.State) async {
+        switch result {
+        case .awaitingApproval: phase = .awaitingApproval
+        case .activated: await saveConfiguration()
+        case .needsReboot: phase = .failed("需要重新启动 Mac 以完成安装")
+        case .failed: phase = .failed(installer.lastError ?? "安装失败")
+        case .idle, .requesting: break
         }
     }
 
-    /// The extension finished activating after the user approved it.
-    func completeApproval() async -> Bool {
-        switch await installer.waitForCompletion() {
-        case .activated:
-            await saveConfiguration()
-            return phase == .ready
-        case .needsReboot:
-            phase = .failed("需要重新启动 Mac 以完成安装")
-        case .failed:
-            phase = .failed(installer.lastError ?? "安装失败")
-        default:
-            break
+    func prepare() async -> Bool {
+        var stale = false
+        if phase == .ready, AppGroup.identifier() != nil { stale = await needsActivation() }
+        if phase != .ready || stale { await install() }
+        if phase == .awaitingApproval {
+            SetupLinks.open(.systemExtension)
+            return await completeApproval()
         }
-        return false
+        return phase == .ready
+    }
+
+    func waitUntilStopped() async -> Bool {
+        // Same five-second limit as before; never start another instance on timeout.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while vpnStatus != .disconnected && vpnStatus != .invalid {
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { return false }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
+        }
+        return true
     }
 
     var extensionState: ActivationMachine.State { installer.state }
@@ -126,7 +135,7 @@ final class TunnelController {
         do {
             if let onDemand {
                 manager.onDemandRules = onDemand.rules.filter { $0.problem == nil }.map(Self.rule)
-                manager.isOnDemandEnabled = onDemand.enabled && !onDemand.rules.isEmpty
+                manager.isOnDemandEnabled = onDemand.enabled && manager.onDemandRules?.isEmpty == false
             }
             if !manager.isEnabled {
                 manager.isEnabled = true
@@ -151,16 +160,17 @@ final class TunnelController {
     /// Reloads the running core with new options without dropping the tunnel
     /// (the extension's handleAppMessage calls libbox startOrReloadService).
     func reload(_ options: TunnelStartOptions) async throws {
-        guard let session = manager?.connection as? NETunnelProviderSession, vpnStatus == .connected else { return }
+        guard let session = manager?.connection as? NETunnelProviderSession, vpnStatus == .connected else { throw CocoaError(.featureUnsupported) }
         let data = try options.json()
         let reply: Data? = try await withCheckedThrowingContinuation { continuation in
+            let reply = ProviderReply(continuation)
             do {
-                try session.sendProviderMessage(data) { continuation.resume(returning: $0) }
-            } catch {
-                continuation.resume(throwing: error)
-            }
+                try session.sendProviderMessage(data) { reply.resolve(.success($0)) }
+                reply.startTimeout()
+            } catch { reply.resolve(.failure(error)) }
         }
-        if let reply, !reply.isEmpty {
+        guard let reply else { throw CocoaError(.fileReadUnknown) }
+        if !reply.isEmpty {
             throw NSError(domain: "Parallux.Tunnel", code: 2, userInfo: [NSLocalizedDescriptionKey: String(decoding: reply, as: UTF8.self)])
         }
     }
@@ -248,11 +258,31 @@ final class TunnelController {
         vpnStatus = connection.status
         connectedDate = connection.connectedDate
         // While a remote device is being viewed, the session follows it, not this Mac's tunnel.
-        guard CommandTarget.remote == nil else { return }
+        guard session.target.remote == nil else { return }
         if connection.status == .connected, !wasConnected {
             session.start()
         } else if connection.status != .connected, wasConnected {
             session.stop()
         }
+    }
+}
+
+/// NetworkExtension may never deliver a response if the provider exits. A late
+/// callback cannot settle a request already failed by the startup deadline.
+private final class ProviderReply: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: CheckedContinuation<Data?, Error>?
+    init(_ waiting: CheckedContinuation<Data?, Error>) { self.waiting = waiting }
+
+    @MainActor func startTimeout() {
+        Task { [self] in
+            try? await Task.sleep(for: TunnelController.startLimit)
+            resolve(.failure(URLError(.timedOut)))
+        }
+    }
+
+    func resolve(_ result: Result<Data?, Error>) {
+        let continuation = lock.withLock { let value = waiting; waiting = nil; return value }
+        continuation?.resume(with: result)
     }
 }

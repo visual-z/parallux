@@ -22,6 +22,17 @@ struct CoreStatus: Equatable, Sendable {
 @MainActor @Observable
 final class CoreSession {
     /// Why 120: one point per second, a two-minute sparkline.
+    private(set) var target: CommandTarget
+    private(set) var generation = 0
+    @ObservationIgnored var onGroups: (() -> Void)?
+
+    init(target: CommandTarget = .local) { self.target = target }
+
+    func bind(_ target: CommandTarget) {
+        stop()
+        self.target = target
+    }
+
     static let rateHistoryCapacity = 120
     /// Why 3000: SFM's logMaxLines; a few hundred KB of text at most.
     static let logCapacity = 3000
@@ -48,7 +59,7 @@ final class CoreSession {
     private(set) var startedAt: Date?
     var logsPaused = false
 
-    @ObservationIgnored private var base: Stream?
+    private var base: Stream?
     @ObservationIgnored private var connectionStream: Stream?
     @ObservationIgnored private var logStream: Stream?
     @ObservationIgnored private var nextLogID = 0
@@ -118,15 +129,18 @@ final class CoreSession {
         guard base == nil else { return }
         retries = [:]
         startedAt = Date()
-        let serial = nextBaseSerial
-        nextBaseSerial += 1
-        base = Stream(session: self, commands: Self.baseCommands, kind: .base, serial: serial)
+        openBase()
         loadDeprecatedNotes()
         if connectionConsumers > 0 { openConnections() }
         if logConsumers > 0 { openLogs() }
     }
 
     func stop() {
+        generation += 1
+        actionSerial += 1
+        actionError = nil
+        testing = []
+        logs.removeAll()
         base?.close()
         base = nil
         connectionStream?.close()
@@ -174,6 +188,12 @@ final class CoreSession {
         }
     }
 
+    private func openBase() {
+        let serial = nextBaseSerial
+        nextBaseSerial += 1
+        base = Stream(session: self, commands: Self.baseCommands, kind: .base, serial: serial)
+    }
+
     private func openConnections() {
         connections = [] // A new subscription starts with its own reset.
         connectionStream = Stream(session: self, commands: [LibboxCommandConnections], kind: .connections)
@@ -185,9 +205,9 @@ final class CoreSession {
 
     // MARK: actions (one-shot standalone clients, dialed over XPC)
 
+    // Only the command stream can confirm a selection.
     func select(group: String, outbound: String) {
         perform(.selectOutbound) { try $0.selectOutbound(group, outboundTag: outbound) }
-        if let index = groups.firstIndex(where: { $0.tag == group }) { groups[index].selected = outbound }
     }
 
     func urlTest(group: String) { urlTest(groups: [group]) }
@@ -213,7 +233,6 @@ final class CoreSession {
     func setRouteMode(_ requested: String) {
         // A menu can stay open across a core reload.
         guard let mode = RouteMode.selection(requested, among: routeModes) else { return }
-        routeMode = mode
         perform(.setRouteMode) { try $0.setClashMode(mode) }
     }
 
@@ -221,7 +240,6 @@ final class CoreSession {
     func closeAllConnections() { perform(.closeConnection) { try $0.closeConnections() } }
 
     func clearLogs() {
-        logs.removeAll()
         perform(.clearLogs) { try $0.clearLogs() }
     }
 
@@ -231,26 +249,27 @@ final class CoreSession {
     private(set) var deprecatedNotes: [String] = []
 
     func loadDeprecatedNotes() {
-        Task.detached { [weak self] in
-            let notes = (try? CommandTarget.withStandalone { client -> [String] in
+        Task.detached { [weak self, target, generation] in
+            let notes = (try? target.withStandalone { client -> [String] in
                 var notes: [String] = []
                 let iterator = try client.getDeprecatedNotes()
                 while iterator.hasNext(), let note = iterator.next() { notes.append(note.message()) }
                 return notes
             }) ?? []
-            await MainActor.run { self?.deprecatedNotes = notes }
+            await MainActor.run { if self?.generation == generation { self?.deprecatedNotes = notes } }
         }
     }
 
     private func perform(_ kind: CoreAction, _ action: @escaping @Sendable (LibboxCommandClient) throws -> Void, then done: (@MainActor () -> Void)? = nil) {
-        Task.detached { [weak self] in
+        Task.detached { [weak self, target, generation] in
             var failed = false
             do {
-                try CommandTarget.withStandalone(action)
+                try target.withStandalone(action)
             } catch {
                 failed = true
             }
             await MainActor.run {
+                guard self?.generation == generation else { return }
                 self?.finished(kind, failed: failed)
                 done?()
             }
@@ -284,6 +303,7 @@ final class CoreSession {
         guard serial >= groupsSerial else { return }
         groupsSerial = serial
         self.groups = groups
+        onGroups?()
     }
 
     fileprivate func receive(routeModes: [String], current: String) {
@@ -350,9 +370,7 @@ final class CoreSession {
         switch kind {
         case .base:
             base?.close()
-            let serial = nextBaseSerial
-            nextBaseSerial += 1
-            base = Stream(session: self, commands: Self.baseCommands, kind: .base, serial: serial)
+            openBase()
         case .connections:
             guard connectionConsumers > 0 else { return }
             connectionStream?.close()
@@ -389,7 +407,7 @@ final class CoreSession {
             for command in commands { options.addCommand(command) }
             // One UI sample per second, the same cadence as the traffic counters.
             options.statusInterval = Int64(NSEC_PER_SEC)
-            let client = ClientHandle(value: CommandTarget.client(handler, options))
+            let client = ClientHandle(value: session.target.client(handler, options))
             self.client = client
             // WorkItem's legacy block type does not require @Sendable. Without
             // it Swift 6 infers MainActor here and traps on the lifecycle queue.

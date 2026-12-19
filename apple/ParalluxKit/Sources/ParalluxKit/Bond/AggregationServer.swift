@@ -20,11 +20,11 @@ public struct AggregationServer: Codable, Equatable, Identifiable, Sendable {
     /// (the transport has exactly two legs; relay links are never
     /// legs). nil with fewer than two.
     public func bond(links: [LinkInterface], psk: String) -> ProfileComposer.Bond? {
-        let legs = links.filter { $0.kind != .relay }
+        let legs = AggregationPlan.legs(in: links)
         guard legs.count >= 2 else { return nil }
         return ProfileComposer.Bond(tag: Self.bondTag, outbound: [
             "type": .string("multipath"),
-            "outbounds": .array(legs.prefix(2).map { .string(ProfileComposer.linkTag($0.name)) }),
+            "outbounds": .array(legs.map { .string(ProfileComposer.linkTag($0.name)) }),
             "server": .string(host),
             "server_port": .number(Double(port)),
             "psk": .string(psk),

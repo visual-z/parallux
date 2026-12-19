@@ -1,9 +1,11 @@
 import Foundation
 
+// Compatibility for the historical design API only. Live views use FlowSlots.
 /// The rate that fills the flow diagram's height. Design v0.2 draws width =
 /// rate against a fixed 1000 Mbps (its demo data); a fixed figure would draw
 /// everyday traffic thinner than a pixel, so the full-scale value follows the
 /// recent peak instead, in steps so it does not twitch with every sample.
+@available(*, deprecated, message: "Use FlowSlots for live traffic")
 public enum FlowScale {
     /// Bytes per second; 1 Mbit/s. Why a floor: below it the "peak" is only
     /// background chatter, and scaling to it would fill the diagram with
@@ -29,5 +31,20 @@ public enum FlowScale {
             if overflow { return max(peak, floor) }
             decade = next
         }
+    }
+}
+
+/// Keeps the last diagram on screen through idle seconds.
+@available(*, deprecated, message: "Use FlowSlots for live traffic")
+public enum FlowHold {
+    /// Why 5 s: page loads pause 1–3 s between bursts; past 5 s the link is
+    /// really idle. Assumed value; measure by watching how often 「暂无流量」
+    /// shows while browsing.
+    public static let limit: TimeInterval = 5
+
+    public static func next<T>(current: [T], last: [T], lastAt: Date?, now: Date) -> (shown: [T], last: [T], lastAt: Date?) {
+        if !current.isEmpty { return (current, current, now) }
+        guard let lastAt, !last.isEmpty, now.timeIntervalSince(lastAt) <= limit else { return ([], last, lastAt) }
+        return (last, last, lastAt)
     }
 }

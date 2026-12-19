@@ -163,6 +163,10 @@ public struct RuleSummary: Identifiable, Equatable, Sendable {
         guard let root = try? JSONSerialization.jsonObject(with: Data(config.utf8)) as? [String: Any],
               let route = root["route"] as? [String: Any],
               let rules = route["rules"] as? [[String: Any]] else { return [] }
+        return summaries(rules)
+    }
+
+    static func summaries(_ rules: [[String: Any]]) -> [RuleSummary] {
         return rules.enumerated().map { index, rule in
             let action = (rule["action"] as? String) ?? "route"
             let actionText = action == "route" ? "→ " + ((rule["outbound"] as? String) ?? "?") : action

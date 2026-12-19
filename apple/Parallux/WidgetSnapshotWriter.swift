@@ -42,13 +42,13 @@ final class WidgetSnapshotWriter {
     }
 
     private func snapshot() -> WidgetSnapshot {
-        let status = app.session.status
+        let status = app.controlsLocalCore ? app.session.status : nil
         return WidgetSnapshot(
             connected: app.tunnel.isConnected,
             mode: app.effectiveMode?.rawValue,
             linkCount: max(app.activeLinks.count, app.links.links.isEmpty ? 0 : 1),
             rate: (status?.uplink ?? 0) + (status?.downlink ?? 0),
-            profileName: app.profiles.store.selected?.name,
+            profileName: app.tunnel.isConnected ? app.profiles.store.profiles.first { $0.id == app.applied?.profile }?.name : app.profiles.store.selected?.name,
             updatedAt: Date()
         )
     }

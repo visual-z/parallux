@@ -22,7 +22,7 @@ final class SpeedTestRunner {
         Task {
             for path in paths {
                 current = path.label
-                let rate = await Self.measure(outbound: path.outbound)
+                let rate = await Self.measure(target: .local, outbound: path.outbound)
                 results.append(SpeedTest.Result(label: path.label, rate: rate, isBond: path.isBond))
             }
             current = nil
@@ -30,9 +30,9 @@ final class SpeedTestRunner {
     }
 
     /// Bytes per second, or nil when the test fails.
-    nonisolated static func measure(outbound: String) async -> Int64? {
+    nonisolated static func measure(target: CommandTarget, outbound: String) async -> Int64? {
         await withCheckedContinuation { continuation in
-            NetworkMeasurement.quality(outbound: outbound, serial: true, seconds: secondsPerPath) { result, _ in
+            NetworkMeasurement.quality(target: target, outbound: outbound, serial: true, seconds: secondsPerPath) { result, _ in
                 // Network quality reports bits/s; SpeedTest shows bytes/s.
                 continuation.resume(returning: result.map { $0.download / 8 })
             }

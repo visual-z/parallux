@@ -17,6 +17,12 @@ public enum DirectProfile {
 
     public static func make(from profile: String?) -> String {
         let user = profile.flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+        let root = directRoot(user)
+        let data = (try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])) ?? Data("{}".utf8)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func directRoot(_ user: [String: Any]?) -> [String: Any] {
         let tun = ((user?["inbounds"] as? [[String: Any]]) ?? []).first { $0["type"] as? String == "tun" } ?? defaultTun
         var root: [String: Any] = [
             "dns": ["servers": [["type": "local", "tag": "local"]]],
@@ -29,8 +35,6 @@ public enum DirectProfile {
             ] as [String: Any],
         ]
         if let log = user?["log"] { root["log"] = log }
-        // A fixed key order keeps reloads comparable in the log.
-        let data = (try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])) ?? Data("{}".utf8)
-        return String(decoding: data, as: UTF8.self)
+        return root
     }
 }

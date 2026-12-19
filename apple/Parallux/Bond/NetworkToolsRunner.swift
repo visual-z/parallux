@@ -12,11 +12,11 @@ final class NetworkToolsRunner {
     /// Why 20 s: libbox's default (LibboxNetworkQualityDefaultMaxRuntimeSeconds) is in this range; a bound keeps a stuck test finite.
     nonisolated static let qualitySeconds: Int32 = 20
 
-    func runQuality(outbound: String) {
+    func runQuality(target: CommandTarget, outbound: String) {
         guard running == nil else { return }
         running = "网络质量"
         error = nil
-        NetworkMeasurement.quality(outbound: outbound, serial: false, seconds: Self.qualitySeconds) { [weak self] result, message in
+        NetworkMeasurement.quality(target: target, outbound: outbound, serial: false, seconds: Self.qualitySeconds) { [weak self] result, message in
             Task { @MainActor in
                 self?.running = nil
                 self?.quality = result
@@ -25,11 +25,11 @@ final class NetworkToolsRunner {
         }
     }
 
-    func runSTUN(outbound: String) {
+    func runSTUN(target: CommandTarget, outbound: String) {
         guard running == nil else { return }
         running = "STUN"
         error = nil
-        NetworkMeasurement.stun(outbound: outbound) { [weak self] result, message in
+        NetworkMeasurement.stun(target: target, outbound: outbound) { [weak self] result, message in
             Task { @MainActor in
                 self?.running = nil
                 self?.stun = result

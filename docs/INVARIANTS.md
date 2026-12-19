@@ -33,6 +33,8 @@
 | INV-23 | 路由菜单的选中值是内核选项之一且非空，否则没有选中项（不代选） | property（选项子集 × 当前值） | `routeSelectionIsAnOfferedNonemptyModeOrNothing` |
 | INV-24 | 覆盖层以「动作 + 规范化匹配条件 + 同条件中的第 n 条」为身份；配置重排、插入或出现重复条件后，覆盖仍只落到身份相同的那一条规则，规则消失则整条覆盖删除 | property + 样例 | `overridesFollowTheirRuleWhenTheSubscriptionReordersRules`、`duplicateIdenticalRulesKeepTheirOwnOverride` |
 | INV-25 | 分组选择以配置 id、组 tag、成员 tag 为身份；成员或组不在新快照里就删除该条选择，绝不迁移到另一个 tag | property + 样例 | `groupSelectionsAreRestoredOrDroppedAgainstTheNewGroups` |
+| INV-26 | 运行计划应用期间的新意图不并发执行，结束后只执行最新一次 | property | `aBurstDuringApplicationIsCoalescedToOneLatestEffect` |
+| INV-27 | 叠加段仅取优先级最高的两条物理线路，不含中继 | property | `aRelayNeverOccupiesAPhysicalLeg` |
 
 ## 写法提示
 

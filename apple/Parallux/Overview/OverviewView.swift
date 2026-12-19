@@ -37,14 +37,16 @@ struct OverviewView: View {
                         if !session.deprecatedNotes.isEmpty, !app.settings.value.hideDeprecatedNotes {
                             DeprecationBanner(notes: session.deprecatedNotes) { app.settings.value.hideDeprecatedNotes = true }
                         }
-                        SteadyFlowDiagram(app: app)
-                            .frame(minHeight: Self.minimumDiagramHeight, maxHeight: .infinity)
+                        if app.controlsLocalCore {
+                            SteadyFlowDiagram(app: app)
+                                .frame(minHeight: Self.minimumDiagramHeight, maxHeight: .infinity)
+                        }
                         OverviewCardGrid {
                             ForEach(app.settings.value.dashboard.visible) { card in
                                 switch card {
                                 case .traffic: trafficCard
                                 case .routeMode: routeModeCard
-                                case .profile: profileCard
+                                case .profile: if app.controlsLocalCore { profileCard }
                                 }
                             }
                         }
@@ -56,7 +58,7 @@ struct OverviewView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
             }
-            .navigationSubtitle(OverviewCopy.subtitle(links: app.activeLinks.count, mode: app.effectiveMode, server: bondServerName, problem: problem))
+            .navigationSubtitle(app.remote.active?.name ?? OverviewCopy.subtitle(links: app.activeLinks.count, mode: app.effectiveMode, server: bondServerName, problem: problem))
             .toolbar {
                 // Design v0.2: the aggregation mode is switched from the
                 // overview's toolbar, next to the power button.
@@ -65,7 +67,7 @@ struct OverviewView: View {
                         ForEach(AggregationMode.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
-                    .disabled(app.enabledLinks.count < 2 || !app.controlsLocalCore)
+                    .disabled(!app.canAggregate)
                     .help("聚合方式")
                     // A refused choice (叠加, no server) rebuilds the control from what is saved.
                     .id(app.refusedModeChoices)
@@ -113,7 +115,7 @@ struct OverviewView: View {
                              mode: Binding(get: { session.routeMode ?? "" }, set: { session.setRouteMode($0) }),
                              topRule: OverviewCopy.topRuleParts(session.connections),
                              aggregation: Binding(get: { app.switches.aggregation }, set: { on in Task { await app.setSwitch(.aggregation, on: on) } }),
-                             aggregationDisabled: app.tunnel.isBusy || !app.controlsLocalCore || app.enabledLinks.count < 2,
+                             aggregationDisabled: app.tunnel.isBusy || !app.controlsLocalCore || !app.canAggregate,
                              proxy: Binding(get: { app.switches.proxy }, set: { on in Task { await app.setSwitch(.proxy, on: on) } }),
                              proxyDisabled: app.tunnel.isBusy || !app.controlsLocalCore,
                              systemProxy: $settings.value.tunnel.systemProxyEnabled,
@@ -186,7 +188,7 @@ struct SwitchesForm: View {
         let busy = app.tunnel.isBusy || !app.controlsLocalCore
         Form {
             Section {
-                Toggle("聚合", isOn: binding(.aggregation)).disabled(busy || app.enabledLinks.count < 2)
+                Toggle("聚合", isOn: binding(.aggregation)).disabled(busy || !app.canAggregate)
                 Toggle("代理", isOn: binding(.proxy)).disabled(busy)
             }
         }

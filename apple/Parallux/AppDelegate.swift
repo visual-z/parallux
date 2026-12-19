@@ -108,21 +108,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showMenu() {
         let menu = NSMenu()
         let session = app.session
-        menu.addItem(ActionItem(app.isOn ? "停止" : "启动") { [app] in
+        menu.autoenablesItems = false
+        let power = ActionItem(app.isOn ? "停止" : "启动") { [app] in
             Task { await app.setOn(!app.isOn) }
-        })
+        }
+        power.isEnabled = app.canControlTunnel
+        menu.addItem(power)
         let switches = app.switches
         let aggregate = ActionItem("聚合") { [app] in Task { await app.setSwitch(.aggregation, on: !switches.aggregation) } }
         aggregate.state = switches.aggregation ? .on : .off
-        aggregate.isEnabled = app.enabledLinks.count >= 2
+        aggregate.isEnabled = app.canAggregate
         menu.addItem(aggregate)
         let proxy = ActionItem("代理") { [app] in Task { await app.setSwitch(.proxy, on: !switches.proxy) } }
+        proxy.isEnabled = app.canControlTunnel
         proxy.state = switches.proxy ? .on : .off
         menu.addItem(proxy)
         menu.addItem(.separator())
 
         let aggregation = NSMenu()
-        let canAggregate = app.enabledLinks.count >= 2
+        aggregation.autoenablesItems = false
+        let canAggregate = app.canAggregate
         for mode in AggregationMode.allCases {
             let item = ActionItem(mode.menuTitle(hasServer: app.hasAggregationServer)) { [app] in Task { await app.setMode(mode) } }
             item.state = mode == app.linkSettings.value.mode ? .on : .off
@@ -138,12 +143,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(submenu("聚合方式", aggregation))
 
         let links = NSMenu()
-        for link in app.allLinks {
+        links.autoenablesItems = false
+        for link in app.orderedLinks {
             let enabled = !app.linkSettings.value.preferences.disabled.contains(link.name)
             let item = ActionItem(link.kind == .relay ? "\(link.kind.title) · \(link.title)" : "\(link.kind.title) · \(link.name)") { [app] in
-                if enabled { app.linkSettings.value.preferences.disabled.insert(link.name) } else { app.linkSettings.value.preferences.disabled.remove(link.name) }
-                Task { await app.applyLinkChanges() }
+                app.setEnabled(link.name, !enabled)
             }
+            item.isEnabled = app.controlsLocalCore
             item.state = enabled ? .on : .off
             links.addItem(item)
         }

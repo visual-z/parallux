@@ -112,26 +112,15 @@ public struct RouteOverrides: Codable, Equatable, Sendable {
 
     /// Rewrites route.rules[i].outbound for every valid override.
     public static func apply(_ overrides: RouteOverrides, to config: String) -> Result {
-        guard !overrides.items.isEmpty, var root = (try? JSONSerialization.jsonObject(with: Data(config.utf8))) as? [String: Any],
-              var route = root["route"] as? [String: Any], var rules = route["rules"] as? [[String: Any]] else {
+        guard !overrides.items.isEmpty, let document = try? ProfileDocument(config) else {
             return Result(config: config, applied: [], stale: [])
         }
-        let profile = RouteProfile.parse(config)
-        let reconciliation = reconcile(overrides, with: profile, outboundTags: outboundTags(in: config))
-        var applied: Set<Int> = []
-        for item in reconciliation.overrides.items {
-            guard let target = item.outbound, item.ruleIndex >= 0, item.ruleIndex < rules.count else { continue }
-            rules[item.ruleIndex]["outbound"] = target
-            applied.insert(item.ruleIndex)
-        }
-        let stale = reconciliation.dropped + reconciliation.clearedTargets
-        guard !applied.isEmpty else { return Result(config: config, applied: [], stale: stale) }
-        route["rules"] = rules
-        root["route"] = route
-        guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else {
+        let workspace = ProfileWorkspace(document: document, overrides: overrides)
+        let stale = workspace.report.dropped + workspace.report.clearedTargets
+        guard !workspace.applied.isEmpty, let text = try? workspace.encoded() else {
             return Result(config: config, applied: [], stale: stale)
         }
-        return Result(config: String(decoding: data, as: UTF8.self), applied: applied, stale: stale)
+        return Result(config: text, applied: workspace.applied, stale: stale)
     }
 
     /// Valid overrides' names by rule index.

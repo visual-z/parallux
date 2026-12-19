@@ -48,13 +48,17 @@ final class AppModel {
     private(set) var refusedModeChoices = 0
     /// Brings the main window forward; set by AppDelegate, which owns it.
     @ObservationIgnored var showMainWindow: () -> Void = {}
-    private(set) var lastError: String?
-    /// The profile content the running tunnel was started with, before composing.
-    @ObservationIgnored private var runningContent: String?
-    /// The running content is diagnostics' probe profile (never made direct).
-    @ObservationIgnored private var runningProbe = false
-    /// The newest base-subscription serial whose picks were replayed.
-    @ObservationIgnored private var selectionRestoreSerial = 0
+    var lastError: String?
+    let runtime = RuntimeCoordinator()
+    let workspace = WorkspaceStore()
+    var applied: RuntimePlan?
+    var pendingStart: RuntimePlan?
+    var desiredPower: Bool?
+    var probeContent: String?
+    var applying = false
+    var launching = true
+    var firstSerial = 1
+    var replay = SelectionReplay()
 
     var session: CoreSession { tunnel.session }
 
@@ -73,10 +77,14 @@ final class AppModel {
         Task {
             await tunnel.load()
             await upgradeStaleExtension()
+            launching = false
+            if tunnel.isConnected { linkStats.start() }
+            if desiredPower != nil || tunnel.isConnected { await reconcile() }
         }
         observeTunnel()
         observeProfileContent()
-        observeGroupSnapshots()
+        observeRuntimeSettings()
+        session.onGroups = { [weak self] in self?.restoreSelections() }
         observeLinkHealth()
         observeLinkSet(previous: links.links)
         linkStats.relayCarriers = { [weak self] in self?.relayCarrierTags ?? [:] }
@@ -92,16 +100,14 @@ final class AppModel {
             Task { @MainActor in
                 guard let self else { return }
                 let current = self.links.links
+                self.observeLinkSet(previous: current)
                 if self.linkSettings.value.preferences.needsRecomposition(from: previous, to: current) {
-                    await self.applyLinkChanges()
+                    await self.reconcile()
                 }
                 // Afterwards, so the search (seconds, when an interface does
                 // not answer) never delays taking a pulled link out: a relay
                 // whose carrier was unplugged looks for another way to its host.
-                if await self.relays.detectCarriers(physical: current) {
-                    await self.applyLinkChanges()
-                }
-                self.observeLinkSet(previous: current)
+                await self.refreshRelayCarriers()
             }
         }
     }
@@ -125,99 +131,41 @@ final class AppModel {
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                if self.tunnel.isConnected { self.linkStats.start() } else { self.linkStats.stop() }
                 self.observeTunnel()
+                self.statusChanged()
             }
         }
     }
 
-    /// A subscription refresh or an edit changed a profile's content. The
-    /// routing page keys its own load on `ProfileService.loadKey`; this brings
-    /// the running tunnel to the same version (fix-profile-refresh-routing).
+    private func observeRuntimeSettings() {
+        let before = settings.value
+        withObservationTracking {
+            _ = settings.value
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.observeRuntimeSettings()
+                let after = self.settings.value
+                if before.tunnel != after.tunnel || before.memoryLimitMB != after.memoryLimitMB ||
+                    before.onDemandEnabled != after.onDemandEnabled || before.onDemandRules != after.onDemandRules {
+                    await self.reconcile()
+                }
+            }
+        }
+    }
+
     private func observeProfileContent() {
+        let key = profiles.loadKey
         withObservationTracking {
-            _ = profiles.revisions
+            _ = profiles.loadKey
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                await self.profileContentChanged()
                 self.observeProfileContent()
+                guard key != self.profiles.loadKey else { return }
+                if key.profile != self.profiles.loadKey.profile { self.probeContent = nil }
+                await self.reconcile()
             }
-        }
-    }
-
-    private func profileContentChanged() async {
-        guard let selected = profiles.store.selected else { return }
-        let content: String
-        do { content = try await profiles.content(of: selected) } catch { return }
-        // A switch during the read has its own connect; do not reload the old
-        // profile's content with the new profile's overrides.
-        guard profiles.store.selected?.id == selected.id else { return }
-        // Align saved overrides with the new rules even while disconnected:
-        // the next connect must not rewrite a rule that no longer exists.
-        reconcileRouteOverrides(content: content, profileID: selected.id)
-        guard tunnel.isConnected, !runningProbe, content != runningContent else { return }
-        let composed: String
-        do { composed = try compose(content) } catch {
-            lastError = "配置已更新，但不是有效的 JSON，无法热重载"
-            return
-        }
-        runningContent = content
-        do {
-            try await tunnel.reload(settings.value.startOptions(content: composed))
-            lastError = nil
-        } catch {
-            lastError = "配置已更新，但内核未能热重载：\(error.localizedDescription)"
-        }
-    }
-
-    /// Resolves saved 「改走」 against one version of a profile and saves what
-    /// survived. Returns what was dropped so the page can say so.
-    @discardableResult
-    func reconcileRouteOverrides(content: String, profileID: UUID) -> RouteOverrides.Reconciliation {
-        let current = routeOverrides.overrides(for: profileID)
-        let result = RouteOverrides.reconcile(current, with: RouteProfile.parse(content),
-                                              outboundTags: RouteOverrides.outboundTags(in: content))
-        if result.overrides != current { routeOverrides.set(result.overrides, for: profileID) }
-        return result
-    }
-
-    /// A pick in a selectable group: shown at once, remembered for the next
-    /// core reload (which rebuilds every selector from the profile default).
-    func selectNode(group: String, outbound: String) {
-        session.select(group: group, outbound: outbound)
-        if let id = profiles.store.selectedID { groupSelections.remember(group: group, node: outbound, for: id) }
-    }
-
-    /// Every new base subscription sends one complete group list. Replaying
-    /// the profile's picks against it covers our own reloads, a reconnect, and
-    /// a tunnel that was already running when the app launched. A late
-    /// message from an old subscription carries an older serial and is skipped.
-    private func observeGroupSnapshots() {
-        withObservationTracking {
-            _ = session.groupsSerial
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                guard let self else { return }
-                self.restoreSelectionsIfNewer()
-                self.observeGroupSnapshots()
-            }
-        }
-    }
-
-    private func restoreSelectionsIfNewer() {
-        let serial = session.groupsSerial
-        // 代理 off runs DirectProfile, and a not-yet-started instance sends an
-        // empty list: neither is evidence that the user's nodes disappeared.
-        // The next reload with groups brings them back.
-        guard !runningProbe, linkSettings.value.switches.proxy, !session.groups.isEmpty,
-              serial > selectionRestoreSerial, let profileID = profiles.store.selectedID else { return }
-        selectionRestoreSerial = serial
-        let plan = GroupSelections.plan(groupSelections.selections(for: profileID), groups: session.groups)
-        groupSelections.apply(plan, for: profileID)
-        // The picks are already in the store; this only tells the core.
-        for selection in plan.activations {
-            session.select(group: selection.group, outbound: selection.node)
         }
     }
 
@@ -268,7 +216,7 @@ final class AppModel {
 
     /// The enabled relay links as the composer takes them. Keys are read
     /// from the Keychain here and nowhere else.
-    private var composedRelays: [ProfileComposer.Relay] {
+    var composedRelays: [ProfileComposer.Relay] {
         enabledLinks.filter { $0.kind == .relay }.compactMap { link in
             guard let relay = relays.relay(named: link.name), let key = relays.key(for: relay.id) else { return nil }
             return relay.composed(key: key)
@@ -278,14 +226,18 @@ final class AppModel {
     /// Looks for relay carriers (`force`: again for every relay) and applies
     /// the result to a running tunnel.
     func refreshRelayCarriers(force: Bool = false) async {
-        if await relays.detectCarriers(physical: links.links, force: force) { await applyLinkChanges() }
+        let snapshot = links.links
+        let changed = await relays.detectCarriers(physical: snapshot, force: force)
+        if changed { await reconcile() }
+        // A second inventory arriving during a probe may have skipped the busy relay.
+        if links.links != snapshot { Task { await refreshRelayCarriers() } }
     }
 
     /// Adds the relay links pasted into the links page, then finds their carriers.
     func addRelays(_ text: String) async throws {
         _ = try relays.add(text: text)
         _ = await relays.detectCarriers(physical: links.links)
-        await applyLinkChanges()
+        await reconcile()
     }
 
     func removeRelay(_ link: LinkInterface) async {
@@ -295,7 +247,7 @@ final class AppModel {
         linkSettings.value.preferences.order.removeAll { $0 == link.name }
         linkSettings.value.preferences.disabled.remove(link.name)
         linkSettings.value.preferences.backup.remove(link.name)
-        await applyLinkChanges()
+        await reconcile()
     }
 
     /// 聚合 / 代理 as the switches show them.
@@ -309,54 +261,29 @@ final class AppModel {
         return links.links.first { $0.name == name }.map { [$0] } ?? Array(enabledLinks.prefix(1))
     }
 
-    /// The note under the aggregation picker, when the chosen mode is not the one running.
-    var aggregationNotice: String? {
-        AggregationNotice.text(chosen: linkSettings.value.mode, effective: effectiveMode,
-                               physicalLinks: enabledLinks.filter { $0.kind != .relay }.count)
-    }
-
-    /// The aggregation mode actually in effect: needs 聚合 on and two links.
-    var effectiveMode: AggregationMode? {
-        guard linkSettings.value.switches.aggregation, enabledLinks.count >= 2 else { return nil }
-        let mode = linkSettings.value.mode
-        // 叠加 cannot be chosen without a server (setMode). What can still
-        // leave it without a transport is found only while running: one
-        // physical link left, or the server's key gone from the Keychain.
-        if mode == .bond, bondProvider(linkSettings.value) == nil { return .failover }
-        return mode
-    }
-
-    /// 代理 off swaps the profile for its direct form; route overrides next
-    /// (they name the profile's own outbounds), then the route modes, then
-    /// 聚合 adds the links.
-    /// `probe`: diagnostics' own profile, run as given whatever the switches say.
-    func compose(_ content: String, probe: Bool = false) throws -> String {
+    var aggregation: AggregationPlan {
         let settings = linkSettings.value
-        let proxy = settings.switches.proxy || probe
-        let base = proxy ? content : DirectProfile.make(from: content)
-        let rerouted = proxy
-            ? RouteOverrides.apply(routeOverrides.overrides(for: profiles.store.selectedID), to: base).config
-            : base
-        // 规则 / 全局 / 直连 for a profile that defines no modes (RouteModes).
-        // After the overrides, which go by rule index; before the links, so
-        // direct mode uses the aggregate. Not with 代理 off (everything is
-        // direct already) and not for the probe profile (run as given).
-        let withModes = settings.switches.proxy && !probe ? RouteModes.add(to: rerouted) : rerouted
-        return try ProfileComposer.compose(withModes, links: settings.switches.aggregation ? enabledLinks : [],
-                                           backup: settings.preferences.backup,
-                                           mode: settings.mode, bond: bondProvider(settings),
-                                           relays: settings.switches.aggregation ? composedRelays : [])
+        return AggregationPlan(settings: settings, enabled: enabledLinks,
+                               hasTransport: settings.bondServerID.map(servers.keyed.contains) ?? false)
+    }
+    var canControlTunnel: Bool { controlsLocalCore && !tunnel.isBusy && !launching }
+    var canAggregate: Bool { canControlTunnel && aggregation.available }
+    var orderedLinks: [LinkInterface] { linkSettings.value.preferences.ordered(allLinks) }
+    func standings(for links: [LinkInterface]) -> [String: LinkStanding] {
+        let names = links.map(\.name)
+        let unhealthy = Set(names.filter { linkStats.link(ProfileComposer.linkTag($0))?.healthy == false })
+        return LinkStanding.all(enabled: names, backup: linkSettings.value.preferences.backup, unhealthy: unhealthy, mode: effectiveMode)
+    }
+    var aggregationNotice: String? { aggregation.notice }
+    var effectiveMode: AggregationMode? { aggregation.effective }
+
+    func updateLinks(_ edit: (inout LinkPreferences) -> Void) {
+        edit(&linkSettings.value.preferences)
+        Task { await reconcile() }
     }
 
-    /// Applies link or mode changes to a running tunnel without disconnecting.
-    func applyLinkChanges() async {
-        guard tunnel.isConnected, let runningContent else { return }
-        do {
-            try await tunnel.reload(settings.value.startOptions(content: try compose(runningContent, probe: runningProbe)))
-            lastError = nil
-        } catch {
-            lastError = "线路设置未生效：\(error.localizedDescription)"
-        }
+    func setEnabled(_ name: String, _ enabled: Bool) {
+        updateLinks { if enabled { $0.disabled.remove(name) } else { $0.disabled.insert(name) } }
     }
 
     /// The one way the mode changes (the panel, the overview, settings, the
@@ -372,7 +299,7 @@ final class AppModel {
             showMainWindow()
             return change
         }
-        await applyLinkChanges()
+        await reconcile()
         return change
     }
 
@@ -383,7 +310,7 @@ final class AppModel {
         let server = try servers.add(link: link)
         linkSettings.value.serversChanged(serverIDs, awaitingBond: bondAwaitsServer)
         bondAwaitsServer = false
-        await applyLinkChanges()
+        await reconcile()
         return server
     }
 
@@ -392,12 +319,12 @@ final class AppModel {
     func removeAggregationServer(_ id: UUID) async {
         servers.remove(id)
         linkSettings.value.serversChanged(serverIDs)
-        await applyLinkChanges()
+        await reconcile()
     }
 
     func useAggregationServer(_ id: UUID) async {
         linkSettings.value.useServer(id, servers: serverIDs)
-        await applyLinkChanges()
+        await reconcile()
     }
 
     /// After an app update the running extension is the old build, whose Mach
@@ -414,6 +341,7 @@ final class AppModel {
         default: .disconnected
         }
         let stale = await tunnel.needsActivation()
+        guard desiredPower != false else { return }
         switch LaunchUpgrade.action(signed: signed, status: status, stale: stale) {
         case .none:
             return
@@ -421,94 +349,38 @@ final class AppModel {
             await tunnel.install()
         case .replaceAndReconnect:
             await tunnel.disconnect()
-            await waitUntilStopped()
+            guard await tunnel.waitUntilStopped() else { lastError = "断开超时"; return }
             await tunnel.install()
-            if tunnel.phase == .ready { await connect() }
+            if tunnel.phase == .ready, desiredPower == nil { desiredPower = true }
         }
     }
 
     /// The power button, the menu's 启动 / 停止 and URLs: start with the last
     /// combination of switches (decision 21).
     func setOn(_ on: Bool) async {
-        if on {
-            linkSettings.value.switches = ConnectionSwitches.forStart(linkSettings.value.switches)
-            await connect()
-        } else {
-            await tunnel.disconnect()
-        }
+        if on { linkSettings.value.switches = ConnectionSwitches.forStart(linkSettings.value.switches) }
+        desiredPower = on
+        probeContent = nil
+        await reconcile()
     }
 
-    /// One of the two switches (panel, overview, menu).
     func setSwitch(_ which: ConnectionSwitches.Which, on: Bool) async {
-        let (next, action) = ConnectionSwitches.toggle(linkSettings.value.switches, running: isOn, which, on: on)
+        let (next, action) = ConnectionSwitches.toggle(linkSettings.value.switches, running: desiredPower ?? isOn, which, on: on)
+        guard action != .nothing else { return }
         linkSettings.value.switches = next
-        switch action {
-        case .connect: await connect()
-        case .reload: await applyLinkChanges()
-        case .disconnect: await tunnel.disconnect()
-        case .nothing: break
-        }
+        await setOn(action != .disconnect)
     }
 
-    /// Uses the selected profile; before any profile exists, the bundled sample.
-    /// `overrideContent` (diagnostics' probe profile) replaces both and
-    /// restarts a running tunnel.
-    func connect(overrideContent: String? = nil) async {
-        lastError = nil
-        if overrideContent != nil, tunnel.vpnStatus != .disconnected, tunnel.vpnStatus != .invalid {
-            await tunnel.disconnect()
-            await waitUntilStopped()
-        }
-        // Every connect checks the extension's version, not just the first:
-        // a new build must replace the old extension.
-        var stale = false
-        if tunnel.phase == .ready, AppGroup.identifier() != nil { stale = await tunnel.needsActivation() }
-        if tunnel.phase != .ready || stale { await tunnel.install() }
-        if tunnel.phase == .awaitingApproval {
-            // Show where to approve, then carry on by itself once the user
-            // switches Parallux on in System Settings.
-            SetupLinks.open(.systemExtension)
-            guard await tunnel.completeApproval() else { return }
-        }
-        guard tunnel.phase == .ready else { return }
-        var content = SampleProfile.content
-        if let overrideContent {
-            content = overrideContent
-        } else if let profile = profiles.store.selected {
-            do { content = try await profiles.content(of: profile) } catch {
-                lastError = error.localizedDescription
-                return
-            }
-            reconcileRouteOverrides(content: content, profileID: profile.id)
-        }
-        let composed: String
-        do { composed = try compose(content, probe: overrideContent != nil) } catch {
-            lastError = "配置不是有效的 JSON，无法加入线路"
-            return
-        }
-        runningContent = content
-        runningProbe = overrideContent != nil
-        let settings = settings.value
-        await tunnel.connect(settings.startOptions(content: composed),
-                             onDemand: (settings.onDemandEnabled, settings.onDemandRules))
+    func connect(overrideContent: String) async {
+        probeContent = overrideContent
+        desiredPower = true
+        await reconcile()
     }
 
-    /// Switching profile while connected restarts the tunnel with it.
     func select(profile id: UUID) async {
-        try? profiles.store.select(id)
-        if tunnel.isConnected {
-            await tunnel.disconnect()
-            await waitUntilStopped()
-            await connect()
-        }
-    }
-
-    private func waitUntilStopped() async {
-        // Why 5 s: stopping a tunnel takes well under a second; the bound
-        // only keeps a stuck stop from looping forever.
-        for _ in 0..<50 where tunnel.vpnStatus != .disconnected && tunnel.vpnStatus != .invalid {
-            try? await Task.sleep(for: .milliseconds(100))
-        }
+        do { try profiles.store.select(id) } catch { lastError = error.localizedDescription; return }
+        probeContent = nil
+        await reconcile()
     }
 
     private var displayedTunnel: StatusLine.Tunnel {

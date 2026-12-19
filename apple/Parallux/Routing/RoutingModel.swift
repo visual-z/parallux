@@ -83,37 +83,25 @@ final class RoutingModel {
     private(set) var profileError: String?
     /// What the latest reconciliation had to drop, for the page's notice.
     private(set) var overridesNotice: String?
-    @ObservationIgnored private(set) var profileContent: String? {
-        // Parsed here, once per load, not every time a view asks.
-        didSet { parsedTags = Self.outboundTags(in: profileContent); effective = nil }
-    }
-    @ObservationIgnored private var parsedTags: [String] = []
-    /// The overridden profile and the overrides it was made from.
-    @ObservationIgnored private var effective: (overrides: RouteOverrides, profile: RouteProfile)?
+    private var parsedTags: [String] = []
+    private var loaded: ProfileWorkspace?
 
     func load(_ app: AppModel) async {
-        #if DEBUG
-        if UserDefaults.standard.bool(forKey: "ParalluxPreview") {
-            profileContent = CoreSession.previewProfile
-            profile = RouteProfile.parse(CoreSession.previewProfile)
-            overridesNotice = nil
-            return
-        }
-        #endif
-        guard let selected = app.profiles.store.selected else {
-            profile = RouteProfile.parse(SampleProfile.content)
-            profileContent = SampleProfile.content
-            overridesNotice = nil
-            return
-        }
+        let key = app.profiles.loadKey
         do {
-            let content = try await app.profiles.content(of: selected)
-            profileContent = content
-            profile = RouteProfile.parse(content)
-            let reconciled = app.reconcileRouteOverrides(content: content, profileID: selected.id)
-            overridesNotice = Self.notice(dropped: reconciled.dropped.count, cleared: reconciled.clearedTargets.count)
+            let result = try await app.workspace.load(app)
+            guard !Task.isCancelled, key == app.profiles.loadKey else { return }
+            loaded = result
+            parsedTags = result.document.tags
+            profile = result.document.routes
+            overridesNotice = Self.notice(dropped: result.report.dropped.count, cleared: result.report.clearedTargets.count)
             profileError = nil
         } catch {
+            guard !Task.isCancelled, key == app.profiles.loadKey else { return }
+            loaded = nil
+            parsedTags = []
+            profile = RouteProfile(rules: [], final: nil)
+            overridesNotice = nil
             profileError = error.localizedDescription
         }
     }
@@ -131,12 +119,6 @@ final class RoutingModel {
     /// All outbound tags of the profile, for 「改走」 targets and chain resolution.
     var outboundTags: [String] { parsedTags }
 
-    private static func outboundTags(in content: String?) -> [String] {
-        guard let content, let root = (try? JSONSerialization.jsonObject(with: Data(content.utf8))) as? [String: Any] else { return [] }
-        return ((root["outbounds"] as? [[String: Any]]) ?? []).compactMap { $0["tag"] as? String }
-    }
-
-    /// Outbounds a rule may be rerouted to: groups first, then direct and block.
     func rerouteTargets(groups: [OutboundGroupModel]) -> [String] {
         let groupTags = groups.map(\.tag)
         let others = outboundTags.filter { !groupTags.contains($0) && ($0 == "direct" || $0 == "block" || $0.hasPrefix("direct")) }
@@ -190,13 +172,7 @@ final class RoutingModel {
     /// Re-applied only when the overrides change: applying them rewrites and
     /// re-parses the whole profile.
     func effectiveProfile(app: AppModel) -> RouteProfile {
-        guard let content = profileContent else { return profile }
-        let overrides = app.routeOverrides.overrides(for: app.profiles.store.selectedID)
-        if let effective, effective.overrides == overrides { return effective.profile }
-        let result = RouteOverrides.apply(overrides, to: content)
-        let profile = result.applied.isEmpty ? self.profile : RouteProfile.parse(result.config)
-        effective = (overrides, profile)
-        return profile
+        loaded?.effectiveRoutes ?? profile
     }
 
     func chain(_ exit: String, app: AppModel) -> ExitChain {

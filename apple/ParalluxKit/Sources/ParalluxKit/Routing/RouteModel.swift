@@ -61,10 +61,14 @@ public struct RouteProfile: Equatable, Sendable {
     }
 
     public static func parse(_ config: String) -> RouteProfile {
-        guard let root = (try? JSONSerialization.jsonObject(with: Data(config.utf8))) as? [String: Any],
-              let route = root["route"] as? [String: Any] else { return RouteProfile(rules: [], final: nil) }
-        let summaries = RuleSummary.parse(config: config)
+        guard let root = (try? JSONSerialization.jsonObject(with: Data(config.utf8))) as? [String: Any] else { return RouteProfile(rules: [], final: nil) }
+        return parse(root: root)
+    }
+
+    static func parse(root: [String: Any]) -> RouteProfile {
+        guard let route = root["route"] as? [String: Any] else { return RouteProfile(rules: [], final: nil) }
         let raw = (route["rules"] as? [[String: Any]]) ?? []
+        let summaries = RuleSummary.summaries(raw)
         let rules: [RouteRule] = raw.enumerated().map { index, rule in
             let action = (rule["action"] as? String) ?? "route"
             var items: [String: [String]] = [:]

@@ -28,7 +28,7 @@ struct RoutingView: View {
                 }
             } else {
                 VStack(spacing: 0) {
-                    if let notice = model.overridesNotice {
+                    if app.controlsLocalCore, let notice = model.overridesNotice {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.triangle.branch")
                             Text(notice).lineLimit(2)
@@ -38,25 +38,29 @@ struct RoutingView: View {
                         .padding(.horizontal, DesignMetrics.pageInset).padding(.vertical, 6)
                         .background(.quaternary.opacity(0.4))
                     }
-                    switch view {
-                    case .map:
-                        RouteMapView(model: model, search: search, selectedExit: $selectedExit, map: $steady, reroute: { rerouting = $0 })
-                    case .groups:
+                    if !app.controlsLocalCore {
                         GroupsView(search: search)
-                    case .explain:
-                        ExplainView(model: model, target: $explainTarget, reroute: { rerouting = $0 })
+                    } else {
+                        switch view {
+                        case .map:
+                            RouteMapView(model: model, search: search, selectedExit: $selectedExit, map: $steady, reroute: { rerouting = $0 })
+                        case .groups:
+                            GroupsView(search: search)
+                        case .explain:
+                            ExplainView(model: model, target: $explainTarget, reroute: { rerouting = $0 })
+                        }
                     }
                 }
             }
         }
-        .navigationSubtitle(subtitle)
+        .navigationSubtitle(app.remote.active?.name ?? subtitle)
         .searchable(text: $search, placement: .toolbar, prompt: "搜索")
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker("视图", selection: $view) {
                     ForEach(RoutingModel.View.allCases) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.segmented).disabled(!app.controlsLocalCore)
                 .fixedSize()
             }
             ToolbarItem { RouteModeMenu() }
@@ -67,23 +71,32 @@ struct RoutingView: View {
                 .disabled(!app.session.isRunning || !app.session.testing.isEmpty)
                 .help("延迟测试")
             }
-            if view == .map {
+            if app.controlsLocalCore && view == .map {
                 ToolbarItem {
                     Button("检查器", systemImage: "sidebar.trailing") { showInspector.toggle() }.help("显示检查器")
                 }
             }
         }
-        .inspector(isPresented: Binding(get: { showInspector && view == .map && app.session.isRunning }, set: { showInspector = $0 })) {
+        .inspector(isPresented: Binding(get: { app.controlsLocalCore && showInspector && view == .map && app.session.isRunning }, set: { showInspector = $0 })) {
             ExitInspector(model: model, map: steady, exit: selectedExit ?? model.profile.final ?? model.profile.rules.compactMap(\.outbound).first, reroute: { rerouting = $0 })
                 .inspectorColumnWidth(min: 300, ideal: 340, max: 420)
         }
         .sheet(item: $rerouting) { item in RerouteSheet(model: model, item: item) }
         // A refreshed subscription keeps the same profile id; the revision is
         // what tells this page its content changed (fix-profile-refresh-routing).
-        .task(id: app.profiles.loadKey) { await model.load(app) }
+        .task(id: Load(key: app.profiles.loadKey, overrides: app.routeOverrides.overrides(for: app.profiles.store.selectedID), local: app.controlsLocalCore)) {
+            rerouting = nil
+            if app.controlsLocalCore { await model.load(app) }
+        }
         .onAppear(perform: consumePendingTarget)
         .onReceive(NotificationCenter.default.publisher(for: .explainRoute)) { _ in consumePendingTarget() }
         .visibleStream(.connections, session: app.session)
+    }
+
+    private struct Load: Equatable {
+        let key: ProfileService.LoadKey
+        let overrides: RouteOverrides
+        let local: Bool
     }
 
     private func consumePendingTarget() {

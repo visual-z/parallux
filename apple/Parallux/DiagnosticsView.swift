@@ -30,7 +30,7 @@ struct DiagnosticsView: View {
     var body: some View {
         Form {
             speedSection
-            toolsSection
+            toolsSection.onChange(of: app.session.generation) { tools = NetworkToolsRunner() }
             EndpointsSection()
             Section {
                 DisclosureGroup("接口", isExpanded: $showProbe) {
@@ -90,7 +90,7 @@ struct DiagnosticsView: View {
                 }
                 Button(speed.isRunning ? "检查中..." : "开始测试", systemImage: "bolt") { speed.run(paths: speedPaths) }
                     .designPill(primary: true)
-                    .disabled(speed.isRunning || !app.tunnel.isConnected || app.activeLinks.count < 2)
+                    .disabled(!app.controlsLocalCore || speed.isRunning || !app.tunnel.isConnected || app.activeLinks.count < 2)
             }
         } footer: {
             // Design v0.2, diagnostics page.
@@ -115,10 +115,10 @@ struct DiagnosticsView: View {
             HStack {
                 if tools.running != nil { ProgressView().controlSize(.small); Text("检查中...").font(.caption) }
                 Spacer()
-                Button("网络质量") { tools.runQuality(outbound: toolOutbound) }
-                Button("STUN 测试") { tools.runSTUN(outbound: toolOutbound) }
+                Button("网络质量") { tools.runQuality(target: app.session.target, outbound: toolOutbound) }
+                Button("STUN 测试") { tools.runSTUN(target: app.session.target, outbound: toolOutbound) }
             }
-            .disabled(!app.tunnel.isConnected || tools.running != nil)
+            .disabled(!app.session.isRunning || tools.running != nil)
             if let error = tools.error { Text(error).font(.caption).foregroundStyle(.red) }
             if let q = tools.quality {
                 LabeledContent("下载", value: RateFormat.bitsPerSecond(q.download / 8))

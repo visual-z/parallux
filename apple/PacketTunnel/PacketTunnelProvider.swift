@@ -47,7 +47,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         let resolved = try resolveStartOptions(options)
         startOptions = resolved
         try? FileManager.default.createDirectory(at: baseURL, withIntermediateDirectories: true)
-        try resolved.json().write(to: optionsURL, options: .atomic)
 
         let setup = LibboxSetupOptions()
         setup.basePath = baseURL.path
@@ -93,6 +92,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         }
 
         try server.startOrReloadService(resolved.configContent, options: LibboxOverrideOptions())
+        try resolved.json().write(to: optionsURL, options: .atomic)
     }
 
     private var xpcDelegate: CommandXPCService?
@@ -114,8 +114,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         log.info("stop requested, reason \(reason.rawValue)")
-        stopEverything()
-        completionHandler()
+        nonisolated(unsafe) let finish = completionHandler
+        startQueue.async { [self] in
+            stopEverything()
+            finish()
+        }
     }
 
     private func stopEverything() {
@@ -131,14 +134,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     /// The app sends new start options to reload without dropping the tunnel.
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
-        do {
-            let options = try TunnelStartOptions.fromJSON(messageData)
-            startOptions = options
-            try options.json().write(to: optionsURL, options: .atomic)
-            try commandServer?.startOrReloadService(options.configContent, options: LibboxOverrideOptions())
-            completionHandler?(nil)
-        } catch {
-            completionHandler?(Data(String(describing: error).utf8))
+        nonisolated(unsafe) let reply = completionHandler
+        startQueue.async { [self] in
+            do {
+                let options = try TunnelStartOptions.fromJSON(messageData)
+                guard let commandServer else { throw ExtensionError("内核未运行") }
+                let previous = startOptions
+                startOptions = options // openTun reads these during service startup.
+                do {
+                    try commandServer.startOrReloadService(options.configContent, options: LibboxOverrideOptions())
+                } catch {
+                    startOptions = previous
+                    throw error
+                }
+                try options.json().write(to: optionsURL, options: .atomic)
+                reply?(Data())
+            } catch {
+                let message = ProviderError.summary(error.localizedDescription)
+                reply?(Data((message.isEmpty ? "重载失败" : message).utf8))
+            }
         }
     }
 

@@ -46,10 +46,10 @@ private struct PanelHome: View {
                 Label("\(server.name) · 远程", systemImage: "desktopcomputer").font(.caption).foregroundStyle(.secondary)
                     .padding(.horizontal, 16).padding(.bottom, 6)
             }
-            if app.tunnel.isConnected { strip.padding(.horizontal, 12) }
+            if app.controlsLocalCore && app.tunnel.isConnected { strip.padding(.horizontal, 12) }
             switches.padding(.horizontal, 16).padding(.top, 8)
             PanelSeparator()
-            PanelSection(title: "线路") { links }
+            PanelSection(title: "线路") { links }.disabled(!app.controlsLocalCore)
             PanelSeparator()
             PanelSection(title: "聚合方式") { aggregation }
             PanelSeparator()
@@ -71,11 +71,11 @@ private struct PanelHome: View {
     /// 聚合 and 代理, the two switches of decision 21; both off disconnects.
     /// They took the place of the design's single switch in the header.
     @ViewBuilder private var switches: some View {
-        let busy = app.tunnel.isBusy || !app.controlsLocalCore
+        let busy = !app.canControlTunnel
         PanelSwitchRow(symbol: "point.3.connected.trianglepath.dotted", title: "聚合",
-                       detail: app.enabledLinks.count < 2 ? "不可用" : "\(app.linkSettings.value.mode.title) · \(app.enabledLinks.count) 条线路",
+                       detail: !app.aggregation.available ? "不可用" : "\(app.linkSettings.value.mode.title) · \(app.enabledLinks.count) 条线路",
                        isOn: switchBinding(.aggregation))
-            .disabled(busy || app.enabledLinks.count < 2)
+            .disabled(busy || !app.canAggregate)
         PanelSwitchRow(symbol: "globe", title: "代理", detail: app.profiles.store.selected?.name ?? "无配置",
                        isOn: switchBinding(.proxy))
             .disabled(busy)
@@ -92,13 +92,8 @@ private struct PanelHome: View {
     /// part in aggregation).
     @ViewBuilder private var links: some View {
         let prefs = app.linkSettings.value.preferences
-        let ordered = app.allLinks.sorted { a, b in
-            let ia = prefs.order.firstIndex(of: a.name) ?? Int.max
-            let ib = prefs.order.firstIndex(of: b.name) ?? Int.max
-            return ia != ib ? ia < ib : a.name < b.name
-        }
-        let unhealthy = Set(app.activeLinks.map(\.name).filter { app.linkStats.link(ProfileComposer.linkTag($0))?.healthy == false })
-        let standings = LinkStanding.all(enabled: app.activeLinks.map(\.name), backup: prefs.backup, unhealthy: unhealthy, mode: app.effectiveMode)
+        let ordered = app.orderedLinks
+        let standings = app.standings(for: app.activeLinks)
         if ordered.isEmpty {
             Text("不可用").foregroundStyle(.secondary).frame(minHeight: 30)
         }
@@ -111,8 +106,7 @@ private struct PanelHome: View {
                          isOn: Binding(
                              get: { !app.linkSettings.value.preferences.disabled.contains(link.name) },
                              set: { on in
-                                 if on { app.linkSettings.value.preferences.disabled.remove(link.name) } else { app.linkSettings.value.preferences.disabled.insert(link.name) }
-                                 Task { await app.applyLinkChanges() }
+                                 app.setEnabled(link.name, on)
                              }
                          ))
         }
@@ -135,7 +129,7 @@ private struct PanelHome: View {
             set: { index in if modes.indices.contains(index) { Task { await app.setMode(modes[index]) } } }
         ))
         .accessibilityLabel("聚合方式")
-        .disabled(app.enabledLinks.count < 2 || !app.controlsLocalCore)
+        .disabled(!app.canAggregate)
         // A refused choice (叠加, no server) rebuilds the control from what is saved.
         .id(app.refusedModeChoices)
         if let notice = app.aggregationNotice {

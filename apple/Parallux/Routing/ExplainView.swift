@@ -62,7 +62,7 @@ struct ExplainView: View {
         // once typing pauses. Why 400 ms: one XPC round trip per pause, not per key.
         .task(id: target) {
             try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled, result?.target != target, !target.isEmpty, app.session.isRunning else { return }
+            guard app.controlsLocalCore, !Task.isCancelled, result?.target != target, !target.isEmpty, app.session.isRunning else { return }
             run()
         }
     }
@@ -129,7 +129,7 @@ private struct Steps: View {
         // Direct traffic is bonded too; the explainer has
         // no IP for a name target, so it does not try to call it LAN here.
         let bonded = mode == .bond
-        return "\(mode.title) · \(app.activeLinks.filter { !bonded || $0.kind != .relay }.prefix(bonded ? 2 : 9).map(\.title).joined(separator: " + "))"
+        return "\(mode.title) · \((bonded ? app.aggregation.legs : app.activeLinks).prefix(9).map(\.title).joined(separator: " + "))"
     }
 
     private func lineWhy(_ outbound: String) -> String {
@@ -214,7 +214,7 @@ struct RerouteSheet: View {
                     var overrides = app.routeOverrides.overrides(for: profileID)
                     overrides.set(rule: rule, in: profile, outbound: target.isEmpty ? nil : target, name: name.isEmpty ? nil : name)
                     app.routeOverrides.set(overrides, for: profileID)
-                    Task { await app.applyLinkChanges() }
+                    Task { await app.reconcile() }
                     dismiss()
                 }
                 .disabled(rule == nil || app.profiles.store.selectedID == nil)

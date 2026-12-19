@@ -14,17 +14,8 @@ struct LinksView: View {
     /// Run on a machine on the LAN; prints the import link when it is done.
     static let relayInstallCommand = "sudo sh install.sh --relay --binary ./parallux-server"
 
-    private var ordered: [LinkInterface] {
-        let prefs = app.linkSettings.value.preferences
-        return app.allLinks.sorted { a, b in
-            let ia = prefs.order.firstIndex(of: a.name) ?? Int.max
-            let ib = prefs.order.firstIndex(of: b.name) ?? Int.max
-            return ia != ib ? ia < ib : a.name < b.name
-        }
-    }
-
     var body: some View {
-        let links = ordered
+        let links = app.orderedLinks
         if links.isEmpty {
             ContentUnavailableView {
                 Label("不可用", systemImage: "network.slash")
@@ -41,8 +32,7 @@ struct LinksView: View {
         // Design v0.2, links page: one list card, the shared-egress warning, a note.
         DesignPage {
             DesignList(items: links, id: \.name, move: { dragged, target in
-                app.linkSettings.value.preferences.order = ListReorder.moving(dragged, onto: target, in: links.map(\.name))
-                Task { await app.applyLinkChanges() }
+                app.updateLinks { $0.order = ListReorder.moving(dragged, onto: target, in: links.map(\.name)) }
             }) { link in
                 row(link)
             }
@@ -181,15 +171,13 @@ struct LinksView: View {
             isOn: Binding(
                 get: { !app.linkSettings.value.preferences.disabled.contains(link.name) },
                 set: { on in
-                    if on { app.linkSettings.value.preferences.disabled.remove(link.name) } else { app.linkSettings.value.preferences.disabled.insert(link.name) }
-                    Task { await app.applyLinkChanges() }
+                    app.setEnabled(link.name, on)
                 }
             ),
             isBackupOnly: Binding(
                 get: { app.linkSettings.value.preferences.backup.contains(link.name) },
                 set: { on in
-                    if on { app.linkSettings.value.preferences.backup.insert(link.name) } else { app.linkSettings.value.preferences.backup.remove(link.name) }
-                    Task { await app.applyLinkChanges() }
+                    app.updateLinks { if on { $0.backup.insert(link.name) } else { $0.backup.remove(link.name) } }
                 }
             ),
             recheck: relay == nil ? nil : { Task { await app.refreshRelayCarriers(force: true) } },

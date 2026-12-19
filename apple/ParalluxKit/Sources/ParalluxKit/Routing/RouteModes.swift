@@ -31,10 +31,15 @@ public enum RouteModes {
     /// wrote mode rules meant them.
     public static func add(to profile: String) -> String {
         guard var root = (try? JSONSerialization.jsonObject(with: Data(profile.utf8))) as? [String: Any] else { return profile }
+        guard insert(into: &root), let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else { return profile }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func insert(into root: inout [String: Any]) -> Bool {
         var route = (root["route"] as? [String: Any]) ?? [:]
         var rules = (route["rules"] as? [[String: Any]]) ?? []
         let dnsRules = ((root["dns"] as? [String: Any])?["rules"] as? [[String: Any]]) ?? []
-        guard !definesModes(rules), !definesModes(dnsRules) else { return profile }
+        guard !definesModes(rules), !definesModes(dnsRules) else { return false }
 
         var outbounds = (root["outbounds"] as? [[String: Any]]) ?? []
         func type(of tag: String?) -> String? {
@@ -100,8 +105,7 @@ public enum RouteModes {
             dns["rules"] = [["clash_mode": direct, "server": local]] + dnsRules
             root["dns"] = dns
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else { return profile }
-        return String(decoding: data, as: UTF8.self)
+        return true
     }
 
     /// The tag of the profile's DNS server that asks the system resolver:

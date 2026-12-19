@@ -21,8 +21,9 @@ final class RemoteControlModel {
         probe(server)
     }
 
-    func remove(_ id: UUID) {
-        if active?.id == id { activate(nil, session: nil) }
+    func remove(_ id: UUID, session: CoreSession, localConnected: Bool) {
+        if active?.id == id { activate(nil, session: session, localConnected: localConnected) }
+        reachable[id] = nil
         store.remove(id)
         servers = store.servers
     }
@@ -31,17 +32,16 @@ final class RemoteControlModel {
         let remote = CommandTarget.Remote(server: server, secret: store.secret(for: server.id) ?? "")
         Task.detached {
             let ok = CommandTarget.probe(remote)
-            await MainActor.run { self.reachable[server.id] = ok }
+            await MainActor.run { if self.servers.contains(server) { self.reachable[server.id] = ok } }
         }
     }
 
     /// Switches every page to `server` (nil: this Mac) and restarts the core streams.
     /// Back on this Mac, the session runs only if the local tunnel is connected.
-    func activate(_ server: RemoteServer?, session: CoreSession?, localConnected: Bool = false) {
+    func activate(_ server: RemoteServer?, session: CoreSession, localConnected: Bool = false) {
         active = server
-        CommandTarget.set(server.map { CommandTarget.Remote(server: $0, secret: store.secret(for: $0.id) ?? "") })
-        guard let session else { return }
-        session.stop()
+        let target = CommandTarget(remote: server.map { CommandTarget.Remote(server: $0, secret: store.secret(for: $0.id) ?? "") })
+        session.bind(target)
         if server != nil || localConnected { session.start() }
     }
 }

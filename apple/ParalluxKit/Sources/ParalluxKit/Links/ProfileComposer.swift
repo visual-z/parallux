@@ -11,12 +11,16 @@ public struct LinkPreferences: Codable, Equatable, Sendable {
 
     /// The enabled links in priority order.
     public func enabled(_ available: [LinkInterface]) -> [LinkInterface] {
-        let ranked = available.sorted { a, b in
-            let ia = order.firstIndex(of: a.name) ?? Int.max
-            let ib = order.firstIndex(of: b.name) ?? Int.max
+        ordered(available).filter { !disabled.contains($0.name) }
+    }
+
+    public func ordered(_ available: [LinkInterface]) -> [LinkInterface] {
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return available.sorted { a, b in
+            let ia = rank[a.name] ?? Int.max
+            let ib = rank[b.name] ?? Int.max
             return ia != ib ? ia < ib : a.name < b.name
         }
-        return ranked.filter { !disabled.contains($0.name) }
     }
 }
 
@@ -78,6 +82,13 @@ public enum ProfileComposer {
         guard var root = (try? JSONSerialization.jsonObject(with: Data(profile.utf8))) as? [String: Any] else {
             throw Failure.notJSON
         }
+        guard insert(into: &root, links: links, backup: backup, mode: mode, bond: bond, relays: relays) else { return profile }
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func insert(into root: inout [String: Any], links: [LinkInterface], backup: Set<String>, mode: AggregationMode,
+                       bond: Bond?, relays: [Relay]) -> Bool {
         let physical = links.filter { $0.kind != .relay }
         let carriers = Set(physical.map(\.name))
         var described: [String: Relay] = [:]
@@ -85,7 +96,7 @@ public enum ProfileComposer {
         // A relay whose carrier is switched off or unplugged goes with it:
         // turning a link off means no traffic on that interface.
         let links = links.filter { $0.kind != .relay || described[$0.name] != nil }
-        guard links.count >= 2 else { return profile }
+        guard links.count >= 2 else { return false }
         var outbounds = (root["outbounds"] as? [[String: Any]]) ?? []
         let linkTags = links.map { linkTag($0.name) }
         let relayTags = links.filter { $0.kind == .relay }.map { linkTag($0.name) }
@@ -113,12 +124,8 @@ public enum ProfileComposer {
 
         // The transport has exactly two legs and relay links are never legs:
         // one physical link cannot bond.
-        let legs = physical.prefix(2).map { linkTag($0.name) }
+        let legs = AggregationPlan.legs(in: physical).map { linkTag($0.name) }
         let useBond = mode == .bond && bond != nil && legs.count == 2
-        /// `carriesBond`: whether this aggregate goes through the aggregation
-        /// server in 叠加. Both the nodes' detour and the direct replacements
-        /// do (bondCarriesDirect).
-        ///
         /// `bypassesServer`: whether `bond_bypass` names the server, so the
         /// core sends connections to the server's own address over the links
         /// instead of through itself. True for direct traffic (an ssh session
@@ -129,18 +136,17 @@ public enum ProfileComposer {
         /// The address cannot be compared here instead: a node with its own
         /// `domain_resolver` reaches the aggregate as an IP, whatever the
         /// profile wrote.
-        func aggregate(tag: String, carriesBond: Bool, bypassesServer: Bool) -> [String: Any] {
-            let bonded = useBond && carriesBond
+        func aggregate(tag: String, bypassesServer: Bool) -> [String: Any] {
             var outbound: [String: Any] = [
                 "type": "aggregate", "tag": tag,
-                "mode": mode == .bond && !bonded ? AggregationMode.failover.rawValue : mode.rawValue,
+                "mode": mode == .bond && !useBond ? AggregationMode.failover.rawValue : mode.rawValue,
                 "links": linkTags,
             ]
             // The core keeps local destinations off these (core/aggregate relay.go).
             if !relayTags.isEmpty { outbound["relays"] = relayTags }
             let backupTags = links.filter { backup.contains($0.name) }.map { linkTag($0.name) }
             if !backupTags.isEmpty { outbound["backup"] = backupTags }
-            if bonded, let bond {
+            if useBond, let bond {
                 outbound["bond"] = bond.tag
                 if bypassesServer, case let .string(host)? = bond.outbound["server"], !host.isEmpty { outbound["bond_bypass"] = [host] }
             }
@@ -152,7 +158,7 @@ public enum ProfileComposer {
         outbounds = outbounds.map { outbound in
             guard outbound["type"] as? String == "direct", let tag = outbound["tag"] as? String,
                   outbound["bind_interface"] == nil else { return outbound }
-            return aggregate(tag: tag, carriesBond: bondCarriesDirect, bypassesServer: true)
+            return aggregate(tag: tag, bypassesServer: true)
         }
         // Nodes without a detour dial their server through the links.
         outbounds = outbounds.map { outbound in
@@ -162,7 +168,7 @@ public enum ProfileComposer {
             return copy
         }
         var added = linkOutbounds.filter { !taken.contains($0["tag"] as! String) }
-        if !taken.contains(aggregateTag) { added.append(aggregate(tag: aggregateTag, carriesBond: true, bypassesServer: false)) }
+        if !taken.contains(aggregateTag) { added.append(aggregate(tag: aggregateTag, bypassesServer: false)) }
         if useBond, let bond, !taken.contains(bond.tag) {
             var multipath = bond.outbound.mapValues(\.foundation)
             multipath["tag"] = bond.tag
@@ -172,8 +178,7 @@ public enum ProfileComposer {
         }
         outbounds.append(contentsOf: added)
         root["outbounds"] = outbounds
-        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
-        return String(decoding: data, as: UTF8.self)
+        return true
     }
 }
 

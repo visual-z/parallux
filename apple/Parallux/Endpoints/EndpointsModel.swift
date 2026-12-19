@@ -29,13 +29,14 @@ final class EndpointsModel {
     @ObservationIgnored private var subscriptions: [AnyObject] = []
     @ObservationIgnored private var client: LibboxCommandClient?
 
-    func start() {
-        guard client == nil, let client = try? CommandTarget.standalone() else { return }
+    func start(target: CommandTarget) {
+        guard client == nil, let client = try? target.standalone() else { return }
         self.client = client
         let box = Box(client)
-        let tailscale = TailscaleHandler { [weak self] in self?.merge(.tailscale, $0, $1, $2) }
-        let openVPN = VPNHandler(kind: .openVPN) { [weak self] items, _ in self?.merge(.openVPN, items, [:], [:]) }
+        let tailscale = TailscaleHandler { [weak self] in if self?.client === box.value { self?.merge(.tailscale, $0, $1, $2) } }
+        let openVPN = VPNHandler(kind: .openVPN) { [weak self] items, _ in if self?.client === box.value { self?.merge(.openVPN, items, [:], [:]) } }
         let openConnect = ConnectHandler { [weak self] items, forms in
+            guard self?.client === box.value else { return }
             self?.merge(.openConnect, items, [:], [:])
             self?.forms = forms
         }
@@ -43,7 +44,13 @@ final class EndpointsModel {
             let a = try? box.value.subscribeTailscaleStatus(tailscale)
             let b = try? box.value.subscribeOpenVPNStatus(openVPN)
             let c = try? box.value.subscribeOpenConnectStatus(openConnect)
-            await MainActor.run { self.subscriptions = [a, b, c, tailscale, openVPN, openConnect].compactMap { $0 as AnyObject? } }
+            await MainActor.run {
+                guard self.client === box.value else {
+                    try? a?.close(); try? b?.close(); try? c?.close()
+                    return
+                }
+                self.subscriptions = [a, b, c, tailscale, openVPN, openConnect].compactMap { $0 as AnyObject? }
+            }
         }
     }
 
@@ -53,6 +60,7 @@ final class EndpointsModel {
             try? (subscription as? LibboxOpenVPNStatusSubscription)?.close()
             try? (subscription as? LibboxOpenConnectStatusSubscription)?.close()
         }
+        statuses = []; forms = [:]; peers = [:]; waitingFiles = [:]
         subscriptions = []
         let box = client.map(Box.init)
         client = nil

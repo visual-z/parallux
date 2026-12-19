@@ -15,12 +15,17 @@ final class AggregationServersModel {
     /// Why 3 s: a reachable VPS answers in well under a second; longer means unusable for 叠加. Assumed.
     static let pingTimeout: TimeInterval = 3
 
-    init() { servers = store.servers }
+    private(set) var keyed: Set<UUID> = []
+    init() {
+        servers = store.servers
+        keyed = Set(servers.map(\.id).filter { store.psk(for: $0) != nil })
+    }
 
     func add(link: String) throws -> AggregationServer {
         let parsed = try AggregationServerLink.parse(link)
         try store.add(parsed.server, psk: parsed.psk)
         servers = store.servers
+        keyed.insert(parsed.server.id)
         ping(parsed.server)
         return parsed.server
     }
@@ -33,12 +38,17 @@ final class AggregationServersModel {
     }
 
     func remove(_ id: UUID) {
+        keyed.remove(id)
         store.remove(id)
         servers = store.servers
         latency[id] = nil
     }
 
-    func psk(for id: UUID) -> String? { store.psk(for: id) }
+    func psk(for id: UUID) -> String? {
+        let key = store.psk(for: id)
+        if key == nil { keyed.remove(id) } else { keyed.insert(id) }
+        return key
+    }
 
     func pingAll() { servers.forEach(ping) }
 

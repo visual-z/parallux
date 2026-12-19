@@ -205,7 +205,7 @@ func (o *Outbound) Start(stage adapter.StartStage, _ *adapter.Scope) error {
 }
 
 func (o *Outbound) Close() error {
-	registry.Delete(o.Tag())
+	registry.CompareAndDelete(o.Tag(), o)
 	for _, release := range o.release {
 		release()
 	}
@@ -229,23 +229,13 @@ func (o *Outbound) DialContext(ctx context.Context, network string, destination 
 		}
 		o.logger.DebugContext(ctx, "bond ", o.bondTag, " failed, falling back to the links: ", err)
 	}
-	var lastErr error
-	for _, index := range o.dialOrder(destination) {
+	return attemptLinks(o, ctx, destination, func(index int) (net.Conn, error) {
 		conn, err := o.links[index].DialContext(ctx, network, destination)
-		if err == nil {
-			return newCountedConn(conn, o.counters[index]), nil
-		}
-		lastErr = err
-		retry, down := o.failure(ctx, index, err)
-		if down {
-			o.markFailed(index)
-		}
-		o.logger.DebugContext(ctx, "link ", o.tags[index], " failed: ", err)
-		if !retry {
+		if err != nil {
 			return nil, err
 		}
-	}
-	return nil, everyLinkFailed(lastErr)
+		return newCountedConn(conn, o.counters[index]), nil
+	})
 }
 
 // everyLinkFailed wraps the last link's error; with no link tried there is none.
@@ -257,13 +247,22 @@ func everyLinkFailed(last error) error {
 }
 
 func (o *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+	return attemptLinks(o, ctx, destination, func(index int) (net.PacketConn, error) {
+		conn, err := o.links[index].ListenPacket(ctx, destination)
+		if err == nil && o.relay[index] {
+			return newCountedPacketConn(conn, o.counters[index]), nil
+		}
+		return conn, err
+	})
+}
+
+// Link health and retry decisions must not depend on the transport wrapper.
+func attemptLinks[T any](o *Outbound, ctx context.Context, destination M.Socksaddr, dial func(int) (T, error)) (T, error) {
+	var zero T
 	var lastErr error
 	for _, index := range o.dialOrder(destination) {
-		conn, err := o.links[index].ListenPacket(ctx, destination)
+		conn, err := dial(index)
 		if err == nil {
-			if o.relay[index] {
-				return newCountedPacketConn(conn, o.counters[index]), nil
-			}
 			return conn, nil
 		}
 		lastErr = err
@@ -273,10 +272,10 @@ func (o *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 		}
 		o.logger.DebugContext(ctx, "link ", o.tags[index], " failed: ", err)
 		if !retry {
-			return nil, err
+			return zero, err
 		}
 	}
-	return nil, everyLinkFailed(lastErr)
+	return zero, everyLinkFailed(lastErr)
 }
 
 // dialOrder is the order this connection tries the links in: the rotation or

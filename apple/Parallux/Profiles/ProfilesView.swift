@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 /// 主窗口「配置」页：列表、新建与导入、编辑 JSON、分享、立即更新。
 struct ProfilesView: View {
+    @Environment(AppModel.self) private var app
     @Environment(ProfileService.self) private var service
     @State private var adding: ProfileKind?
     @State private var editing: Profile?
@@ -43,7 +44,7 @@ struct ProfilesView: View {
                             update: profile.kind == .remote ? { Task { await runAsync { try await service.update(profile) } } } : nil
                         ) { menu(for: profile) }
                         // A click anywhere on the row uses that configuration.
-                        .onTapGesture { run { try store.select(profile.id) } }
+                        .onTapGesture { Task { await app.select(profile: profile.id) } }
                         .contextMenu { menu(for: profile) }
                     }
                 }

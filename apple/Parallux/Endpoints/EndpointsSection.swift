@@ -18,9 +18,10 @@ struct EndpointsSection: View {
                 }
             }
         }
-        .task(id: app.session.isRunning) {
+        .task(id: app.session.isRunning ? app.session.generation : nil) {
+            answering = nil
             model.stop()
-            if app.session.isRunning { model.start() }
+            if app.session.isRunning { model.start(target: app.session.target) }
         }
         .onDisappear { model.stop() }
         .sheet(item: $answering) { status in ChallengeSheet(status: status, model: model) }

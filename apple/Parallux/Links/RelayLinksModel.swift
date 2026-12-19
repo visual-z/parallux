@@ -3,7 +3,7 @@ import Observation
 import ParalluxKit
 
 /// The relay links (glossary: 中继线路) and their carriers, shared by the
-/// links page, the panel and AppModel.compose.
+/// links page, the panel and the runtime planner.
 @MainActor @Observable
 final class RelayLinksModel {
     private(set) var relays: [RelayLink] = []

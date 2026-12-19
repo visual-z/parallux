@@ -22,16 +22,16 @@ enum NetworkMeasurement {
 
     typealias Callback<T: Sendable> = @Sendable (T?, String?) -> Void
 
-    static func quality(outbound: String, serial: Bool, seconds: Int32, then: @escaping Callback<Quality>) {
-        start(then) { client, reply in
+    static func quality(target: CommandTarget, outbound: String, serial: Bool, seconds: Int32, then: @escaping Callback<Quality>) {
+        start(target, then) { client, reply in
             _ = try client.startNetworkQualityTest(LibboxNetworkQualityDefaultConfigURL, outboundTag: outbound,
                                                    serial: serial, maxRuntimeSeconds: seconds, http3: false,
                                                    handler: QualityHandler(reply))
         }
     }
 
-    static func stun(outbound: String, then: @escaping Callback<STUN>) {
-        start(then) { client, reply in
+    static func stun(target: CommandTarget, outbound: String, then: @escaping Callback<STUN>) {
+        start(target, then) { client, reply in
             _ = try client.startSTUNTest(LibboxSTUNDefaultServer, outboundTag: outbound, handler: STUNHandler(reply))
         }
     }
@@ -39,11 +39,11 @@ enum NetworkMeasurement {
     /// Go keeps the session and its handler alive in the receive goroutine.
     /// The handler owns the reply until it delivers its final value; neither a
     /// Swift handle deinit nor the Go garbage collector is a connection close.
-    private static func start<T: Sendable>(_ then: @escaping Callback<T>,
+    private static func start<T: Sendable>(_ target: CommandTarget, _ then: @escaping Callback<T>,
                                           using subscribe: @escaping @Sendable (LibboxCommandClient, Reply<T>) throws -> Void) {
         Task.detached {
             do {
-                let client = try CommandTarget.standalone()
+                let client = try target.standalone()
                 let reply = Reply<T> { value, message in
                     try? client.disconnect()
                     then(value, message)

@@ -37,7 +37,7 @@ struct RemoteControlSettings: View {
                     }
                     .contextMenu {
                         Button("刷新") { remote.probe(server) }
-                        Button("删除", role: .destructive) { remote.remove(server.id) }
+                        Button("删除", role: .destructive) { remote.remove(server.id, session: app.session, localConnected: app.tunnel.isConnected) }
                     }
                 }
                 Button("新建服务器") { adding = true }

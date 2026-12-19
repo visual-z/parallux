@@ -49,7 +49,11 @@ keel gate --record docs/tasks/refactor-runtime-ownership.md
 
 ## 证据
 
-待复验。
+RED: 4177628 ./core/aggregate -run TestClosingOldAggregatePreservesReplacement  # D1
+
+`closing the old instance removed the replacement` (exit 1)。
+GATE: 4177628821c6+dirty ok tree:c10812da017e build=0 vet=0 test=0[634p/0f] fmt=0 swift-test=0[234p/0f] apple-build=0[2p/0f] server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-20)
+GATE: 4177628821c6+dirty ok tree:45bd97d30b7d build=0 vet=0 test=0[634p/0f] fmt=0 swift-test=0[234p/0f] apple-build=0[2p/0f] server-build=0 boundaries=0 docs=0 cards=0 freeze=0 guard=0 (2026-12-20)
 
 ## 修订
 

@@ -1,6 +1,34 @@
 import ParalluxKit
 import SwiftUI
 
+/// Immutable input to the scene. System counters and core totals are different
+/// measurements: use the latter only when no interface sample is available.
+@MainActor private struct TrafficProjection {
+    let physical: [LinkInterface]
+    let carrying: [LinkInterface]
+    let idle: [LinkInterface]
+    let measured: [LinkFlow.Node]
+    let mode: AggregationMode?
+    let server: String?
+    let standings: [String: LinkStanding]
+    let connections: [ConnectionRow]
+
+    init?(_ app: AppModel) {
+        guard app.controlsLocalCore, let status = app.session.status else { return nil }
+        physical = app.links.links
+        let active = app.activeLinks
+        let links = active.isEmpty ? Array(physical.prefix(1)) : active
+        carrying = links
+        idle = app.linkSettings.value.switches.aggregation ? app.allLinks.filter { !links.contains($0) } : []
+        measured = LinkFlow.columns(links: links, linkRates: app.linkStats.rates,
+                                    totalRate: status.uplink + status.downlink, exits: []).left
+        mode = app.effectiveMode
+        server = mode == .bond ? app.servers.servers.first { $0.id == app.linkSettings.value.bondServerID }?.name : nil
+        standings = app.standings(for: links)
+        connections = app.session.connections
+    }
+}
+
 /// The flow diagram's nodes, steadied.
 /// The only place the diagram touches AppModel; FlowDiagram itself takes
 /// plain values.
@@ -45,35 +73,28 @@ final class FlowModel {
 
     /// `time`: seconds on a clock that does not jump (system uptime).
     func sample(_ app: AppModel, at time: TimeInterval) -> Diagram {
-        guard let status = app.session.status else { return Diagram() }
-        let mode = app.effectiveMode
-        // The links traffic uses, in priority order (with 聚合 off that is the
-        // one macOS routes through, decision 21); none known, the first link.
-        let carrying = app.activeLinks.isEmpty ? Array(app.links.links.prefix(1)) : app.activeLinks
-        // Design v0.2 keeps switched-off links in the picture, faded. Only
-        // with 聚合 on: off, the other links are not off, just not used.
-        let idle = app.linkSettings.value.switches.aggregation ? app.allLinks.filter { !carrying.contains($0) } : []
-        let measured = LinkFlow.columns(links: carrying, linkRates: app.linkStats.rates,
-                                        totalRate: status.uplink + status.downlink, exits: []).left
+        guard let traffic = TrafficProjection(app) else { return Diagram() }
+        return scene(traffic, at: time)
+    }
+
+    private func scene(_ traffic: TrafficProjection, at time: TimeInterval) -> Diagram {
+        let carrying = traffic.carrying, idle = traffic.idle, measured = traffic.measured
+        let mode = traffic.mode, server = traffic.server, standings = traffic.standings
         links.limit = max(carrying.count, 1)
         links.update(zip(carrying, measured).map { (id: $0.name, rate: Double($1.rate)) }, at: time)
         let smoothed = Dictionary(uniqueKeysWithValues: links.slots.map { ($0.id, $0.rate) })
-        let unhealthy = Set(carrying.map(\.name).filter { app.linkStats.link(ProfileComposer.linkTag($0))?.healthy == false })
-        let standings = LinkStanding.all(enabled: carrying.map(\.name), backup: app.linkSettings.value.preferences.backup, unhealthy: unhealthy, mode: mode)
         var linkNodes: [FlowNode] = zip(carrying, measured).map { link, node in
             FlowNode(id: link.name, name: node.title,
                      detail: OverviewCopy.linkDetail(enabled: true, standby: standings[link.name] == .standby, rate: node.rate),
-                     rate: smoothed[link.name] ?? 0, color: LinkColors.color(for: link, in: app.links.links))
+                     rate: smoothed[link.name] ?? 0, color: LinkColors.color(for: link, in: traffic.physical))
         }
         linkNodes += idle.map { link in
             FlowNode(id: link.name, name: link.title, detail: OverviewCopy.linkDetail(enabled: false, standby: false, rate: 0),
-                     rate: 0, color: LinkColors.color(for: link, in: app.links.links), isDimmed: true)
+                     rate: 0, color: LinkColors.color(for: link, in: traffic.physical), isDimmed: true)
         }
 
-        // Rules and nodes from the connections: each one says which rule it
-        // matched and where it left. Every
-        // name is passed on; FlowSlots decides who is seated.
-        let columns = FlowColumns.make(app.session.connections, ruleName: TrafficLabel.name(connectionRule:), maxRules: Self.pairSeats, maxNodes: Self.pairSeats)
+        let columns = FlowColumns.make(traffic.connections, ruleName: TrafficLabel.name(connectionRule:),
+                                       maxRules: Self.pairSeats, maxNodes: Self.pairSeats)
         let named = { (list: [(name: String, rate: Double)]) in list.filter { $0.name != FlowSummary.otherName }.map { (id: $0.name, rate: $0.rate) } }
         rules.update(named(columns.rules), at: time)
         exits.update(named(columns.nodes), at: time)
@@ -84,7 +105,6 @@ final class FlowModel {
             pairRates[seat(flow.rule, seatedRules) + "\u{1}" + seat(flow.node, seatedNodes), default: 0] += flow.rate
         }
         pairs.update(pairRates.map { (id: $0.key, rate: $0.value) }.sorted { $0.id < $1.id }, at: time)
-        let server = mode == .bond ? app.servers.servers.first { $0.id == app.linkSettings.value.bondServerID }?.name : nil
         let exitNodes = exits.slots.map { slot in
             let direct = slot.id == FlowSummary.directName
             // Label and width both follow the smoothed rate: with the latest
