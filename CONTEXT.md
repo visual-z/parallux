@@ -28,3 +28,10 @@
 | 内核（core） | 网络扩展里运行的 Go 代码：sing-box 加 Parallux 的聚合模块。 | `后端` |
 | 网络扩展 | 承载内核的 NEPacketTunnelProvider 系统扩展（`apple/PacketTunnel`）。 | 把它和辅助服务混称 |
 | 线路段（leg） | 叠加时一条连接在某一条线路出站上的那一段；multipath 协议按 leg 收发并在聚合服务器重组。代码与注释里写 leg，中文写线路段。 | 叫它 `通道` |
+
+## 运行协调
+
+- 运行计划（RuntimePlan）：配置身份、实际启动选项及运行目的；期望不等于已确认。
+- 配置文档（ProfileDocument）：单个版本的原文、规则和出站索引。
+- 聚合计划（AggregationPlan）：一次拓扑选择的有效方式与物理段。
+- 会话目标（CommandTarget）：发出操作时绑定的本机或远程设备。
