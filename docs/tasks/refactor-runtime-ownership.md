@@ -1,6 +1,6 @@
 ---
 type: refactor
-status: doing
+status: awaiting-author
 weight: full
 created: 2026-12-20
 baseline: d4023ea81024 (gate: test 633p/0f, swift-test 229p/0f, apple-build 2p/0f)
@@ -61,6 +61,6 @@ GATE: 4177628821c6+dirty ok tree:45bd97d30b7d build=0 vet=0 test=0[634p/0f] fmt=
 
 ## 交接
 
-- 做了什么：建立重叠生命周期测试。
-- 卡在哪：实现中。
-- 下一步：复验并构建。
+- 做了什么：统一配置编译、运行计划、会话目标、选线与统计所有权，增加回环与交错测试。
+- 卡在哪：D4 签名版实机交互待确认。
+- 下一步：按 docs/RUNTIME.md 在双网口与远程设备上确认。
